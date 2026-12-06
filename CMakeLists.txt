@@ -29,6 +29,8 @@ add_custom_command(
   COMMENT "Generating multi-resolution clienix.ico in pure C++"
 )
 add_custom_target(clienix_icon DEPENDS "${GENERATED_ICO}")
+set_source_files_properties("${GENERATED_ICO}" PROPERTIES GENERATED TRUE)
+set_source_files_properties(src/app.rc PROPERTIES OBJECT_DEPENDS "${GENERATED_ICO}")
 
 # 2) Build CLIENIX desktop executable (Win32 + WebView2 + SQLite3 + PostgreSQL libpq)
 set(CLIENIX_SOURCES
