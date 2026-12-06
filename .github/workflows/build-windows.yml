@@ -1,0 +1,140 @@
+name: Build CLIENIX Windows Setup
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-setup:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure MSVC x64 toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Prepare C++ dependencies (SQLite3, WebView2 SDK, PostgreSQL libpq, Inno Setup 6)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = if (Test-Path 'CMakeLists.txt') { '.' } elseif (Test-Path 'public\clienix\CMakeLists.txt') { 'public\clienix' } else { throw 'CMakeLists.txt not found' }
+
+          New-Item -ItemType Directory -Path "$root\vendor\sqlite" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$root\vendor\webview2" -Force | Out-Null
+
+          # 1. Fetch official SQLite3 C amalgamation
+          $dlHtml = (Invoke-WebRequest -Uri 'https://www.sqlite.org/download.html' -UseBasicParsing).Content
+          $match = [regex]::Match($dlHtml, '20\d{2}/sqlite-amalgamation-\d+\.zip')
+          if (-not $match.Success) { throw 'Could not resolve SQLite amalgamation URL' }
+          $sqliteUrl = "https://www.sqlite.org/$($match.Value)"
+          Invoke-WebRequest -Uri $sqliteUrl -OutFile "$env:TEMP\sqlite.zip" -UseBasicParsing
+          Expand-Archive -Path "$env:TEMP\sqlite.zip" -DestinationPath "$env:TEMP\sqlite_src" -Force
+          $sqliteDir = Get-ChildItem "$env:TEMP\sqlite_src" -Directory | Select-Object -First 1
+          Copy-Item "$($sqliteDir.FullName)\sqlite3.c" "$root\vendor\sqlite\sqlite3.c" -Force
+          Copy-Item "$($sqliteDir.FullName)\sqlite3.h" "$root\vendor\sqlite\sqlite3.h" -Force
+
+          # 2. Fetch official WebView2 static native SDK
+          nuget install Microsoft.Web.WebView2 -Version 1.0.2903.40 -OutputDirectory "$env:TEMP\wv2_pkg" | Out-Null
+          $wv2 = Get-ChildItem "$env:TEMP\wv2_pkg" -Directory -Filter 'Microsoft.Web.WebView2*' | Select-Object -First 1
+          Copy-Item "$($wv2.FullName)\*" "$root\vendor\webview2" -Recurse -Force
+
+          # 3. Ensure PostgreSQL C client headers/lib/runtime DLLs
+          $pgRoot = @('C:\Program Files\PostgreSQL\18', 'C:\Program Files\PostgreSQL\17', 'C:\Program Files\PostgreSQL\16') |
+            Where-Object { Test-Path "$_\include\libpq-fe.h" } | Select-Object -First 1
+          if (-not $pgRoot) {
+            choco install postgresql17 --no-progress -y | Out-Null
+            $pgRoot = @('C:\Program Files\PostgreSQL\18', 'C:\Program Files\PostgreSQL\17', 'C:\Program Files\PostgreSQL\16') |
+              Where-Object { Test-Path "$_\include\libpq-fe.h" } | Select-Object -First 1
+          }
+          if (-not $pgRoot) { throw 'PostgreSQL libpq SDK not found' }
+          echo "PG_ROOT=$pgRoot" >> $env:GITHUB_ENV
+
+          # 4. Ensure Inno Setup 6
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "${env:ProgramFiles}\Inno Setup 6\ISCC.exe") |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress | Out-Null
+            $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "${env:ProgramFiles}\Inno Setup 6\ISCC.exe") |
+              Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'ISCC.exe not found' }
+          echo "ISCC_EXE=$iscc" >> $env:GITHUB_ENV
+          echo "CLIENIX_SRC=$root" >> $env:GITHUB_ENV
+
+      - name: Run C++20 Core Unit Tests
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:CLIENIX_SRC
+          cl /std:c++20 /EHsc /utf-8 /I"$root\src" "$root\tests\test_core.cpp" /Fe:"$env:TEMP\clienix_tests.exe"
+          & "$env:TEMP\clienix_tests.exe"
+
+      - name: Compile C++20 CLIENIX & Build Single CLIENIX Setup.exe
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Resolve-Path $env:CLIENIX_SRC).Path
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v', 'V') } else { '1.0.1' }
+
+          # XOR-encode repository slug so the online update source never appears in plaintext UI/binary strings
+          $repoBytes = [System.Text.Encoding]::UTF8.GetBytes($env:GITHUB_REPOSITORY)
+          $sb = New-Object System.Text.StringBuilder
+          for ($i = 0; $i -lt $repoBytes.Length; $i++) {
+            $enc = $repoBytes[$i] -bxor ((0x5A + (($i * 13) -band 0xFF)) -band 0xFF)
+            [void]$sb.AppendFormat('{0:x2}', $enc)
+          }
+          $repoHex = $sb.ToString()
+
+          $buildDir = Join-Path $root 'build_win64'
+          cmake -S $root -B $buildDir -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCLIENIX_ENABLE_LICENSING=OFF `
+            -DCLIENIX_APP_VERSION="$tag" `
+            -DCLIENIX_REPO_HEX="$repoHex" `
+            -DPG_ROOT="$env:PG_ROOT"
+          cmake --build $buildDir --config Release
+
+          # Bundle PostgreSQL runtime DLLs cleanly inside stage_app so CLIENIX Setup.exe creates all files upon install
+          $stage = Join-Path $buildDir 'stage_app'
+          foreach ($dll in @('libpq.dll', 'libcrypto-3-x64.dll', 'libssl-3-x64.dll', 'libintl-9.dll', 'libiconv-2.dll', 'zlib1.dll', 'libwinpthread-1.dll')) {
+            $p = Join-Path "$env:PG_ROOT\bin" $dll
+            if (Test-Path $p) { Copy-Item $p $stage -Force }
+          }
+
+          # Copy stage_app next to installer/setup_installer.iss and compile single CLIENIX Setup.exe ONLY
+          $issStage = Join-Path $root 'installer\stage_app'
+          if (Test-Path $issStage) { Remove-Item $issStage -Recurse -Force }
+          Copy-Item $stage $issStage -Recurse -Force
+
+          Push-Location (Join-Path $root 'installer')
+          & $env:ISCC_EXE "/DMyAppVersion=$tag" setup_installer.iss
+          Pop-Location
+
+          New-Item -ItemType Directory -Path "$env:GITHUB_WORKSPACE\release_artifacts" -Force | Out-Null
+          $setupExe = Join-Path $root 'installer\dist\CLIENIX Setup.exe'
+          if (-not (Test-Path $setupExe)) { throw 'CLIENIX Setup.exe was not generated' }
+          Copy-Item $setupExe "$env:GITHUB_WORKSPACE\release_artifacts\CLIENIX Setup.exe" -Force
+
+      - name: Upload Single Installer Artifact (CLIENIX Setup.exe ONLY)
+        uses: actions/upload-artifact@v4
+        with:
+          name: CLIENIX_Setup
+          path: release_artifacts/CLIENIX Setup.exe
+
+      - name: Publish GitHub Release on Version Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release_artifacts/CLIENIX Setup.exe
+          generate_release_notes: true
