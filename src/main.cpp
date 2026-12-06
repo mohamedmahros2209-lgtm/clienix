@@ -9,6 +9,7 @@
 #include <dwmapi.h>
 #include <objbase.h>
 #include <shellapi.h>
+#include <winspool.h>
 #include <shlobj.h>
 #include <wrl.h>
 #include <WebView2.h>
@@ -28,6 +29,7 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "winspool.lib")
 #pragma comment(lib, "crypt32.lib")
 #pragma comment(lib, "winhttp.lib")
 
@@ -61,7 +63,7 @@ std::string wide_to_utf8(const std::wstring& w) {
 std::string get_exe_dir_utf8() {
   wchar_t buf[MAX_PATH]{};
   GetModuleFileNameW(nullptr, buf, MAX_PATH);
-  return fs::path(buf).parent_path().string();
+  return wide_to_utf8(fs::path(buf).parent_path().wstring());
 }
 
 std::vector<std::string> win32_pick_files(HWND owner, const wchar_t* filter, bool multi) {
@@ -119,6 +121,35 @@ std::string win32_pick_folder(HWND owner) {
   if (SHGetPathFromIDListW(pidl, path)) result = wide_to_utf8(path);
   CoTaskMemFree(pidl);
   return result;
+}
+
+clienix::JsonValue list_printers_json() {
+  clienix::JsonValue arr = clienix::JsonValue::array();
+  const DWORD flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+  DWORD needed = 0;
+  DWORD returned = 0;
+  EnumPrintersW(flags, nullptr, 4, nullptr, 0, &needed, &returned);
+  if (needed > 0) {
+    std::vector<BYTE> buf(needed);
+    if (EnumPrintersW(flags, nullptr, 4, buf.data(), needed, &needed, &returned)) {
+      auto* info = reinterpret_cast<PRINTER_INFO_4W*>(buf.data());
+      for (DWORD i = 0; i < returned; ++i) {
+        if (info[i].pPrinterName) {
+          arr.as_array_mut().push_back(clienix::JsonValue(wide_to_utf8(info[i].pPrinterName)));
+        }
+      }
+    }
+  }
+  std::string def_name;
+  wchar_t def[512]{};
+  DWORD def_len = 512;
+  if (GetDefaultPrinterW(def, &def_len)) def_name = wide_to_utf8(def);
+
+  clienix::JsonValue out = clienix::JsonValue::object();
+  out["ok"] = true;
+  out["printers"] = arr;
+  out["default"] = def_name;
+  return out;
 }
 
 struct AppState {
@@ -272,7 +303,7 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
   // Documents
   if (method == "list_documents") return state.db.list_folder_documents(p.get("client_id").as_int(), p.get("folder_id").as_int(0));
   if (method == "pick_and_add_documents") {
-    auto files = win32_pick_files(state.hwnd, L"المستندات المدعومة\0*.pdf;*.xlsx;*.xls;*.csv;*.docx;*.doc;*.txt\0كل الملفات\0*.*\0", true);
+    auto files = win32_pick_files(state.hwnd, L"كل الملفات\0*.*\0المستندات الشائعة\0*.pdf;*.xlsx;*.xls;*.csv;*.docx;*.doc;*.txt;*.jpg;*.jpeg;*.png\0", true);
     if (files.empty()) return JsonValue(JsonObject{{"ok", false}, {"cancelled", true}});
     return state.db.add_documents(p.get("client_id").as_int(), p.get("folder_id").as_int(0), p.get("doc_title").as_string(), p.get("doc_year").as_string("2026"), files, state.active_user);
   }
@@ -280,19 +311,32 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
   if (method == "move_document") return state.db.move_document(p.get("doc_id").as_int(), p.get("folder_id").as_int(0), state.active_user);
   if (method == "delete_document") return state.db.delete_document(p.get("doc_id").as_int(), state.active_user);
   if (method == "search_documents") return state.db.search_documents(p.get("query").as_string(), state.active_user);
+  if (method == "list_printers") return list_printers_json();
   if (method == "open_document" || method == "print_document" || method == "reveal_document") {
     std::string abs = state.db.resolve_doc_abs_path(p.get("doc_id").as_int());
     if (abs.empty() || !fs::exists(fs::path(utf8_to_wide(abs)))) {
       return JsonValue(JsonObject{{"ok", false}, {"error", "الملف غير موجود على القرص."}});
     }
     std::wstring wpath = utf8_to_wide(abs);
+    HINSTANCE rc = nullptr;
+    std::string fail_msg = "تعذر فتح الملف. تأكد من وجود برنامج يفتح هذا النوع من الملفات.";
     if (method == "open_document") {
-      ShellExecuteW(state.hwnd, L"open", wpath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      rc = ShellExecuteW(state.hwnd, L"open", wpath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     } else if (method == "print_document") {
-      ShellExecuteW(state.hwnd, L"print", wpath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      fail_msg = "تعذرت الطباعة المباشرة لهذا النوع من الملفات. افتح الملف واطبع منه.";
+      std::string printer = p.get("printer").as_string();
+      if (printer.empty()) {
+        rc = ShellExecuteW(state.hwnd, L"print", wpath.c_str(), nullptr, nullptr, SW_HIDE);
+      } else {
+        std::wstring params = L"\"" + utf8_to_wide(printer) + L"\"";
+        rc = ShellExecuteW(state.hwnd, L"printto", wpath.c_str(), params.c_str(), nullptr, SW_HIDE);
+      }
     } else {
       std::wstring arg = L"/select,\"" + wpath + L"\"";
-      ShellExecuteW(state.hwnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+      rc = ShellExecuteW(state.hwnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+    }
+    if (reinterpret_cast<INT_PTR>(rc) <= 32) {
+      return JsonValue(JsonObject{{"ok", false}, {"error", fail_msg}});
     }
     return JsonValue(JsonObject{{"ok", true}});
   }
