@@ -4,6 +4,9 @@
 #endif
 #define MyAppPublisher "CLIENIX"
 #define MyAppExeName "CLIENIX.exe"
+#ifndef StageDir
+  #define StageDir "stage_app"
+#endif
 
 [Setup]
 AppId={{8F6A9D20-41B8-4E2A-B49F-73C192A0E102}
@@ -17,7 +20,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=dist
 OutputBaseFilename=CLIENIX Setup
-SetupIconFile=stage_app\clienix.ico
+SetupIconFile={#StageDir}\clienix.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -36,7 +39,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "stage_app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\CLIENIX"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\clienix.ico"
