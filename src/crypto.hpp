@@ -14,6 +14,8 @@
 #endif
 #include <windows.h>
 #include <wincrypt.h>
+#pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "advapi32.lib")
 #endif
 
 namespace clienix::crypto {

@@ -18,6 +18,8 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <shellapi.h>
+#pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "shell32.lib")
 #endif
 
 #ifndef CLIENIX_APP_VERSION
