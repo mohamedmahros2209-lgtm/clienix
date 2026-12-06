@@ -271,6 +271,237 @@
     });
   }
 
+  async function openDocument(docId) {
+    const r = await callBackend('open_document', { doc_id: docId });
+    if (!r || !r.ok) showToast((r && r.error) || 'تعذر فتح الملف.');
+  }
+
+  async function openPrintDialog(docId) {
+    const r = await callBackend('list_printers', {});
+    const printers = (r && r.printers) || [];
+    const def = (r && r.default) || '';
+    openModal('طباعة المستند', `
+      ${printers.length === 0
+        ? '<p style="margin:0 0 10px;">لا توجد طابعات معرّفة على هذا الجهاز. يمكنك فتح الملف وطباعته من البرنامج المخصص له.</p>'
+        : `<div class="clx-field"><label for="pr-sel">اختر الطابعة</label>
+            <select id="pr-sel" class="clx-select">
+              ${printers.map((n) => `<option value="${escapeHtml(n)}" ${n === def ? 'selected' : ''}>${escapeHtml(n)}${n === def ? ' (الافتراضية)' : ''}</option>`).join('')}
+            </select></div>`}
+      <div id="pr-msg" style="margin-top:8px;font-size:13px;font-weight:600;color:var(--clx-rose);"></div>
+      <div class="clx-modal-footer">
+        <button type="button" class="clx-btn clx-btn-secondary" id="pr-open-btn">فتح الملف</button>
+        ${printers.length ? '<button type="button" class="clx-btn clx-btn-primary" id="pr-print-btn">طباعة</button>' : ''}
+      </div>
+    `, () => {
+      document.getElementById('pr-open-btn').onclick = () => { closeModal(); void openDocument(docId); };
+      const pb = document.getElementById('pr-print-btn');
+      if (pb) {
+        pb.onclick = async () => {
+          const printer = document.getElementById('pr-sel').value;
+          const res = await callBackend('print_document', { doc_id: docId, printer });
+          if (res && res.ok) {
+            closeModal();
+            showToast('تم إرسال المستند إلى الطابعة.');
+          } else {
+            document.getElementById('pr-msg').textContent = (res && res.error) || 'تعذرت الطباعة.';
+          }
+        };
+      }
+    });
+  }
+
+  async function openUserModal() {
+    const cr = await callBackend('list_clients', { archived: false });
+    const clients = cr.clients || [];
+    openModal('إضافة مستخدم جديد', `
+      <div class="clx-form-grid">
+        <div class="clx-field"><label for="um-name">اسم المستخدم</label><input id="um-name" class="clx-input" dir="ltr" autocomplete="off" /></div>
+        <div class="clx-field"><label for="um-pass">كلمة المرور</label><input id="um-pass" class="clx-input" dir="ltr" type="password" autocomplete="new-password" /></div>
+        <div class="clx-field"><label for="um-role">الدور</label>
+          <select id="um-role" class="clx-select">
+            <option value="user">مستخدم</option>
+            <option value="manager">مدير</option>
+            <option value="admin">مدير عام</option>
+          </select>
+        </div>
+        <div class="clx-field" id="um-scope-wrap"><label for="um-scope">العملاء الظاهرون له</label>
+          <select id="um-scope" class="clx-select">
+            <option value="all">جميع العملاء</option>
+            <option value="selected">عملاء محددون فقط</option>
+          </select>
+        </div>
+        <div class="clx-field clx-col-span-2 hidden" id="um-perms">
+          <label>صلاحيات المدير</label>
+          <div style="display:flex;gap:16px;flex-wrap:wrap;">
+            <label class="clx-check-label"><input type="checkbox" id="um-add" checked /> <span>إضافة</span></label>
+            <label class="clx-check-label"><input type="checkbox" id="um-edit" checked /> <span>تعديل</span></label>
+            <label class="clx-check-label"><input type="checkbox" id="um-del" /> <span>حذف</span></label>
+            <label class="clx-check-label"><input type="checkbox" id="um-upload" checked /> <span>رفع مستندات</span></label>
+          </div>
+        </div>
+        <div class="clx-field clx-col-span-2 hidden" id="um-clients-box">
+          <label>اختر العملاء المسموح بهم</label>
+          <input id="um-client-q" class="clx-input" placeholder="ابحث بالاسم أو برقم الملف الرئيسي..." />
+          <div class="clx-pick-list" id="um-client-list">
+            ${clients.length === 0 ? '<div style="padding:10px;color:var(--clx-ink-muted);">لا يوجد عملاء بعد.</div>' : clients.map((c) => `
+              <label class="clx-pick-row" data-q="${escapeHtml((c.client_name + ' ' + c.file_number).toLowerCase())}">
+                <input type="checkbox" class="um-client-chk" value="${c.id}" />
+                <span>${escapeHtml(c.client_name)}</span>
+                <span dir="ltr" style="color:var(--clx-ink-muted);">${escapeHtml(c.file_number)}${c.file_sub ? '/' + escapeHtml(c.file_sub) : ''}</span>
+              </label>`).join('')}
+          </div>
+        </div>
+      </div>
+      <div id="um-err" class="clx-error-banner hidden" style="margin-top:10px;"></div>
+      <div class="clx-modal-footer">
+        <button type="button" class="clx-btn clx-btn-primary" id="um-save-btn">إضافة المستخدم</button>
+      </div>
+    `, () => {
+      const roleSel = document.getElementById('um-role');
+      const scopeSel = document.getElementById('um-scope');
+      const syncUi = () => {
+        const role = roleSel.value;
+        document.getElementById('um-perms').classList.toggle('hidden', role !== 'manager');
+        document.getElementById('um-scope-wrap').classList.toggle('hidden', role === 'admin');
+        document.getElementById('um-clients-box').classList.toggle('hidden', role === 'admin' || scopeSel.value !== 'selected');
+      };
+      roleSel.onchange = syncUi;
+      scopeSel.onchange = syncUi;
+      syncUi();
+      document.getElementById('um-client-q').oninput = (e) => {
+        const q = e.target.value.trim().toLowerCase();
+        document.querySelectorAll('#um-client-list .clx-pick-row').forEach((row) => {
+          row.classList.toggle('hidden', !!q && !row.getAttribute('data-q').includes(q));
+        });
+      };
+      document.getElementById('um-save-btn').onclick = async () => {
+        const err = document.getElementById('um-err');
+        err.classList.add('hidden');
+        const role = roleSel.value;
+        const scope = role === 'admin' ? 'all' : scopeSel.value;
+        const ids = Array.from(document.querySelectorAll('.um-client-chk:checked')).map((x) => Number(x.value));
+        if (scope === 'selected' && ids.length === 0) {
+          err.textContent = 'اختر عميلًا واحدًا على الأقل أو غيّر النطاق إلى جميع العملاء.';
+          err.classList.remove('hidden');
+          return;
+        }
+        const res = await callBackend('add_user', {
+          username: document.getElementById('um-name').value,
+          password: document.getElementById('um-pass').value,
+          role,
+          client_scope: scope,
+          allowed_client_ids: ids,
+          can_add: document.getElementById('um-add').checked,
+          can_edit: document.getElementById('um-edit').checked,
+          can_delete: document.getElementById('um-del').checked,
+          can_upload: document.getElementById('um-upload').checked,
+        });
+        if (res && res.ok) {
+          closeModal();
+          showToast('تمت إضافة المستخدم.');
+          void renderWorkspace();
+        } else {
+          err.textContent = (res && res.error) || 'تعذرت إضافة المستخدم.';
+          err.classList.remove('hidden');
+        }
+      };
+    });
+  }
+
+  async function openReminderModal(fixedClientId, onDone) {
+    let clientsHtml = '';
+    if (!fixedClientId) {
+      const cr = await callBackend('list_clients', { archived: false });
+      const list = cr.clients || [];
+      clientsHtml = `<div class="clx-field clx-col-span-2"><label for="rm-client">العميل</label>
+        <select id="rm-client" class="clx-select">
+          ${list.map((c) => `<option value="${c.id}">${escapeHtml(c.client_name)} (${escapeHtml(c.file_number)})</option>`).join('')}
+        </select></div>`;
+    }
+    openModal('إضافة تنبيه / موعد', `
+      <div class="clx-form-grid">
+        ${clientsHtml}
+        <div class="clx-field clx-col-span-2"><label for="rm-title">عنوان التنبيه</label><input id="rm-title" class="clx-input" placeholder="مثال: تقديم إقرار القيمة المضافة" /></div>
+        <div class="clx-field"><label for="rm-date">تاريخ الاستحقاق</label><input id="rm-date" class="clx-input" type="date" dir="ltr" /></div>
+      </div>
+      <div id="rm-err" class="clx-error-banner hidden" style="margin-top:10px;"></div>
+      <div class="clx-modal-footer">
+        <button type="button" class="clx-btn clx-btn-primary" id="rm-save-btn">حفظ التنبيه</button>
+      </div>
+    `, () => {
+      document.getElementById('rm-save-btn').onclick = async () => {
+        const sel = document.getElementById('rm-client');
+        const clientId = fixedClientId || (sel ? Number(sel.value) : 0);
+        const err = document.getElementById('rm-err');
+        if (!clientId) {
+          err.textContent = 'اختر العميل أولًا.';
+          err.classList.remove('hidden');
+          return;
+        }
+        const res = await callBackend('add_reminder', {
+          client_id: clientId,
+          title: document.getElementById('rm-title').value,
+          due_date: document.getElementById('rm-date').value,
+        });
+        if (res && res.ok) {
+          closeModal();
+          showToast('تمت إضافة التنبيه.');
+          if (onDone) onDone();
+        } else {
+          err.textContent = (res && res.error) || 'تعذرت إضافة التنبيه.';
+          err.classList.remove('hidden');
+        }
+      };
+    });
+  }
+
+  async function renderClientReminders(clientId) {
+    const box = document.getElementById('client-reminders');
+    if (!box) return;
+    const r = await callBackend('list_reminders', { client_id: clientId });
+    const rows = r.reminders || [];
+    const today = new Date().toISOString().slice(0, 10);
+    box.innerHTML = `
+      <div class="clx-toolbar">
+        <h3 style="margin:0;">التنبيهات والمواعيد</h3>
+        <button type="button" class="clx-btn clx-btn-primary" id="client-add-rem-btn">+ تنبيه جديد</button>
+      </div>
+      <div class="clx-table-wrap">
+        <table class="clx-table clx-table-grid">
+          <thead><tr><th class="clx-cell-name">التنبيه</th><th>تاريخ الاستحقاق</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+          <tbody>
+            ${rows.length === 0 ? '<tr><td colspan="4" style="text-align:center;padding:18px;color:var(--clx-ink-muted);">لا توجد تنبيهات لهذا العميل.</td></tr>' :
+              rows.map((x) => {
+                const done = Number(x.done) === 1;
+                const late = !done && x.due_date && x.due_date < today;
+                return `<tr>
+                  <td class="clx-cell-name">${escapeHtml(x.title)}</td>
+                  <td dir="ltr">${escapeHtml(x.due_date)}</td>
+                  <td><span class="clx-badge ${done ? 'clx-badge-emerald' : (late ? 'clx-badge-rose' : 'clx-badge-amber')}">${done ? 'تم' : (late ? 'متأخر' : 'قيد الانتظار')}</span></td>
+                  <td>
+                    <button type="button" class="clx-btn clx-btn-secondary crem-toggle" data-id="${x.id}" data-done="${done ? 0 : 1}">${done ? 'إعادة فتح' : 'تم التنفيذ'}</button>
+                    <button type="button" class="clx-btn clx-btn-danger crem-del" data-id="${x.id}">حذف</button>
+                  </td>
+                </tr>`;
+              }).join('')}
+          </tbody>
+        </table>
+      </div>`;
+    document.getElementById('client-add-rem-btn').onclick = () => openReminderModal(clientId, () => renderClientReminders(clientId));
+    box.querySelectorAll('.crem-toggle').forEach((b) => {
+      b.onclick = async () => {
+        await callBackend('toggle_reminder', { reminder_id: Number(b.getAttribute('data-id')), done: b.getAttribute('data-done') === '1' });
+        void renderClientReminders(clientId);
+      };
+    });
+    box.querySelectorAll('.crem-del').forEach((b) => {
+      b.onclick = async () => {
+        await callBackend('delete_reminder', { reminder_id: Number(b.getAttribute('data-id')) });
+        void renderClientReminders(clientId);
+      };
+    });
+  }
+
   async function renderWorkspace() {
     const main = document.getElementById('workspace-main');
     document.querySelectorAll('.clx-nav-btn[data-nav]').forEach((b) => {
@@ -305,23 +536,30 @@
             </div>
           </div>
           <div class="clx-table-wrap">
-            <table class="clx-table">
+            <table class="clx-table clx-table-grid">
               <thead>
                 <tr>
-                  <th>اسم العميل</th>
-                  <th>رقم الملف</th>
-                  <th>التسجيل الضريبي</th>
-                  <th>السجل التجاري</th>
-                  <th>المستندات</th>
-                  <th>إجراءات</th>
+                  <th rowspan="2">م</th>
+                  <th rowspan="2" class="clx-cell-name">اسم العميل</th>
+                  <th colspan="2">رقم الملف</th>
+                  <th rowspan="2">التسجيل الضريبي</th>
+                  <th rowspan="2">السجل التجاري</th>
+                  <th rowspan="2">المستندات</th>
+                  <th rowspan="2">إجراءات</th>
+                </tr>
+                <tr>
+                  <th>الرئيسي</th>
+                  <th>الفرعي</th>
                 </tr>
               </thead>
               <tbody>
-                ${filtered.length === 0 ? '<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--clx-ink-muted);">لا توجد سجلات مطابقة.</td></tr>' :
-                  filtered.map((c) => `
+                ${filtered.length === 0 ? '<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--clx-ink-muted);">لا توجد سجلات مطابقة.</td></tr>' :
+                  filtered.map((c, i) => `
                     <tr>
-                      <td><strong>${escapeHtml(c.client_name)}</strong></td>
-                      <td dir="ltr">${escapeHtml(c.file_number)}${c.file_sub ? '/' + escapeHtml(c.file_sub) : ''}</td>
+                      <td>${i + 1}</td>
+                      <td class="clx-cell-name"><strong>${escapeHtml(c.client_name)}</strong></td>
+                      <td dir="ltr">${escapeHtml(c.file_number)}</td>
+                      <td dir="ltr">${escapeHtml(c.file_sub)}</td>
                       <td dir="ltr">${escapeHtml(c.tax_number)}</td>
                       <td dir="ltr">${escapeHtml(c.commercial_register)}</td>
                       <td><span class="clx-badge clx-badge-cyan">${Number(c.docs_count || 0)} ملف</span></td>
@@ -381,7 +619,7 @@
               ${rows.map((d) => `<tr><td>${escapeHtml(d.doc_title)}</td><td>${escapeHtml(d.client_name)}</td><td>${escapeHtml(d.doc_year)}</td><td><button type="button" class="clx-btn clx-btn-secondary open-doc-row" data-id="${d.id}">عرض</button></td></tr>`).join('')}
             </tbody></table></div>`;
         document.querySelectorAll('.open-doc-row').forEach((b) => {
-          b.onclick = () => callBackend('open_document', { doc_id: Number(b.getAttribute('data-id')) });
+          b.onclick = () => openDocument(Number(b.getAttribute('data-id')));
         });
       };
       document.getElementById('run-doc-search').onclick = run;
@@ -391,22 +629,41 @@
     if (state.nav === 'reminders') {
       const r = await callBackend('list_upcoming_reminders', {});
       const rows = r.reminders || [];
+      const today = new Date().toISOString().slice(0, 10);
       main.innerHTML = `
         <div class="clx-panel">
-          <h2 style="margin-top:0;">التنبيهات والاستحقاقات القادمة</h2>
+          <div class="clx-toolbar">
+            <h2 style="margin:0;">التنبيهات والاستحقاقات القادمة</h2>
+            <button type="button" class="clx-btn clx-btn-primary" id="add-rem-btn">+ تنبيه جديد</button>
+          </div>
           <div class="clx-table-wrap">
-            <table class="clx-table">
-              <thead><tr><th>العميل</th><th>التنبيه</th><th>تاريخ الاستحقاق</th><th>إجراء</th></tr></thead>
+            <table class="clx-table clx-table-grid">
+              <thead><tr><th class="clx-cell-name">العميل</th><th class="clx-cell-name">التنبيه</th><th>تاريخ الاستحقاق</th><th>إجراء</th></tr></thead>
               <tbody>
                 ${rows.length === 0 ? '<tr><td colspan="4" style="text-align:center;padding:20px;">لا توجد تنبيهات معلقة.</td></tr>' :
-                  rows.map((rem) => `<tr><td>${escapeHtml(rem.client_name)}</td><td>${escapeHtml(rem.title)}</td><td dir="ltr">${escapeHtml(rem.due_date)}</td><td><button type="button" class="clx-btn clx-btn-emerald done-rem-btn" data-id="${rem.id}">تم التنفيذ</button></td></tr>`).join('')}
+                  rows.map((rem) => `<tr>
+                    <td class="clx-cell-name">${escapeHtml(rem.client_name)}</td>
+                    <td class="clx-cell-name">${escapeHtml(rem.title)}</td>
+                    <td dir="ltr" style="${rem.due_date && rem.due_date < today ? 'color:var(--clx-rose);font-weight:700;' : ''}">${escapeHtml(rem.due_date)}</td>
+                    <td>
+                      <button type="button" class="clx-btn clx-btn-emerald done-rem-btn" data-id="${rem.id}">تم التنفيذ</button>
+                      <button type="button" class="clx-btn clx-btn-danger del-rem-btn" data-id="${rem.id}">حذف</button>
+                    </td>
+                  </tr>`).join('')}
               </tbody>
             </table>
           </div>
         </div>`;
+      document.getElementById('add-rem-btn').onclick = () => openReminderModal(0, () => renderWorkspace());
       document.querySelectorAll('.done-rem-btn').forEach((b) => {
         b.onclick = async () => {
           await callBackend('toggle_reminder', { reminder_id: Number(b.getAttribute('data-id')), done: true });
+          void renderWorkspace();
+        };
+      });
+      document.querySelectorAll('.del-rem-btn').forEach((b) => {
+        b.onclick = async () => {
+          await callBackend('delete_reminder', { reminder_id: Number(b.getAttribute('data-id')) });
           void renderWorkspace();
         };
       });
@@ -440,6 +697,7 @@
             `).join('')}
           </div>
         </div>`;
+      document.getElementById('add-user-btn').onclick = () => openUserModal();
       return;
     }
 
@@ -466,7 +724,7 @@
     openModal(existing ? 'تعديل بيانات العميل' : 'إضافة عميل جديد', `
       <div class="clx-form-grid">
         <div class="clx-field clx-col-span-2"><label>اسم العميل</label><input id="cm-name" class="clx-input" value="${escapeHtml(c.client_name)}" /></div>
-        <div class="clx-field"><label>رقم الملف</label><input id="cm-file" class="clx-input" dir="ltr" value="${escapeHtml(c.file_number)}" /></div>
+        <div class="clx-field"><label>رقم الملف (الرئيسي)</label><input id="cm-file" class="clx-input" dir="ltr" value="${escapeHtml(c.file_number)}" /></div>
         <div class="clx-field"><label>الفرعي</label><input id="cm-sub" class="clx-input" dir="ltr" value="${escapeHtml(c.file_sub)}" /></div>
         <div class="clx-field"><label>التسجيل الضريبي (9 أرقام)</label><input id="cm-tax" class="clx-input" dir="ltr" value="${escapeHtml(c.tax_number)}" /></div>
         <div class="clx-field"><label>السجل التجاري</label><input id="cm-comm" class="clx-input" dir="ltr" value="${escapeHtml(c.commercial_register)}" /></div>
@@ -538,6 +796,8 @@
         </div>
       </div>`;
 
+    main.insertAdjacentHTML('beforeend', '<div class="clx-panel" id="client-reminders"></div>');
+    void renderClientReminders(clientId);
     document.getElementById('back-to-clients').onclick = () => renderWorkspace();
     document.getElementById('edit-client-btn').onclick = () => openClientModal(client);
     document.getElementById('new-folder-btn').onclick = () => {
@@ -603,10 +863,10 @@
       }
     };
     document.querySelectorAll('.doc-open-btn').forEach((b) => {
-      b.onclick = () => callBackend('open_document', { doc_id: Number(b.getAttribute('data-id')) });
+      b.onclick = () => openDocument(Number(b.getAttribute('data-id')));
     });
     document.querySelectorAll('.doc-print-btn').forEach((b) => {
-      b.onclick = () => callBackend('print_document', { doc_id: Number(b.getAttribute('data-id')) });
+      b.onclick = () => openPrintDialog(Number(b.getAttribute('data-id')));
     });
     document.querySelectorAll('.doc-del-btn').forEach((b) => {
       b.onclick = async () => {
