@@ -1,0 +1,33 @@
+#include <windows.h>
+
+#define IDI_CLIENIX_ICON 101
+
+IDI_CLIENIX_ICON ICON "clienix.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,0,1,0
+PRODUCTVERSION 1,0,1,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "CLIENIX"
+      VALUE "FileDescription", "CLIENIX - Client Management System"
+      VALUE "FileVersion", "1.0.1.0"
+      VALUE "InternalName", "CLIENIX"
+      VALUE "OriginalFilename", "CLIENIX.exe"
+      VALUE "ProductName", "CLIENIX"
+      VALUE "ProductVersion", "1.0.1.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

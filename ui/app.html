@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CLIENIX — Client Management System</title>
+  <link rel="stylesheet" href="theme.css" />
+  <link rel="stylesheet" href="icons.css" />
+<script src="/_aistudio-iframe.js?v=659ba4cc"></script></head>
+<body>
+  <!-- LOGIN VIEW -->
+  <section id="login-view" class="clx-login-stage">
+    <div class="clx-login-topbar">
+      <button type="button" class="clx-theme-toggle" id="login-theme-toggle" title="تبديل الوضع الليلي والنهاري" aria-label="تبديل الوضع الليلي والنهاري">
+        <span class="clx-theme-knob">☀</span>
+      </button>
+    </div>
+
+    <div class="clx-login-card">
+      <div class="clx-brand-lockup">
+        <div class="clx-hex-logo" aria-hidden="true">
+          <div class="clx-hex-mark"><div class="clx-hex-core"></div></div>
+        </div>
+        <h1 class="clx-brand-title">CLIENIX</h1>
+        <div class="clx-brand-sub">Client Management System · v<span id="login-version">1.0.1</span></div>
+      </div>
+
+      <div id="login-error" class="clx-error-banner hidden"></div>
+
+      <form id="login-form">
+        <div class="clx-field">
+          <label for="login-username">اسم المستخدم</label>
+          <input id="login-username" class="clx-input" type="text" autocomplete="username" placeholder="أدخل اسم المستخدم..." required />
+        </div>
+
+        <div class="clx-field">
+          <label for="login-password">كلمة المرور</label>
+          <div class="clx-input-wrap">
+            <input id="login-password" class="clx-input" type="password" autocomplete="current-password" placeholder="أدخل كلمة المرور..." required />
+            <button type="button" class="clx-eye-btn" id="toggle-pw-vis" title="إظهار / إخفاء كلمة المرور" aria-label="إظهار أو إخفاء كلمة المرور">
+              <span class="clx-ico"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="clx-check-row">
+          <label class="clx-check-label">
+            <input type="checkbox" id="login-remember" />
+            <span>تذكّر بياناتي على هذا الجهاز</span>
+          </label>
+        </div>
+
+        <button type="submit" class="clx-btn clx-btn-primary clx-btn-full" id="login-submit-btn">تسجيل الدخول</button>
+      </form>
+
+      <div class="clx-login-footer">
+        <button type="button" class="clx-btn clx-btn-secondary" id="open-network-login-btn">إعداد الشبكة والقاعدة</button>
+        <span class="clx-status-line" id="login-backend-badge">SQLite محلي</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- MAIN APPLICATION SHELL -->
+  <section id="app-shell" class="clx-shell hidden">
+    <header class="clx-header">
+      <div class="clx-header-brand">
+        <div class="clx-hex-logo clx-hex-logo-sm" aria-hidden="true">
+          <div class="clx-hex-mark"><div class="clx-hex-core"></div></div>
+        </div>
+        <span>CLIENIX</span>
+        <span class="clx-version-pill" id="header-version">v1.0.1</span>
+      </div>
+
+      <div class="clx-header-actions">
+        <button type="button" id="update-available-btn" class="clx-update-alert-btn hidden">
+          <span>يتوفر تحديث جديد</span>
+          <span id="update-available-ver"></span>
+        </button>
+
+        <button type="button" class="clx-btn clx-btn-secondary" id="check-updates-manual-btn">التحقق من التحديثات</button>
+        <button type="button" class="clx-theme-toggle" id="app-theme-toggle" title="الوضع الليلي والنهاري" aria-label="الوضع الليلي والنهاري">
+          <span class="clx-theme-knob">☀</span>
+        </button>
+        <span id="active-user-pill" class="clx-badge clx-badge-cyan"></span>
+        <button type="button" class="clx-btn clx-btn-danger" id="logout-btn">خروج</button>
+      </div>
+    </header>
+
+    <div class="clx-body">
+      <aside class="clx-sidebar" id="clx-sidebar" aria-label="القائمة الجانبية">
+        <button type="button" class="clx-nav-btn active" data-nav="clients">
+          <span class="clx-ico"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+          <span class="clx-nav-label">العملاء النشطين</span>
+        </button>
+        <button type="button" class="clx-nav-btn" data-nav="archive">
+          <span class="clx-ico"><svg viewBox="0 0 24 24"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg></span>
+          <span class="clx-nav-label">الأرشيف</span>
+        </button>
+        <button type="button" class="clx-nav-btn" data-nav="search">
+          <span class="clx-ico"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span>
+          <span class="clx-nav-label">بحث المستندات</span>
+        </button>
+        <button type="button" class="clx-nav-btn" data-nav="reminders">
+          <span class="clx-ico"><svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span>
+          <span class="clx-nav-label">التنبيهات والمواعيد</span>
+        </button>
+        <button type="button" class="clx-nav-btn" data-nav="users" id="nav-users-btn">
+          <span class="clx-ico"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg></span>
+          <span class="clx-nav-label">المستخدمين والصلاحيات</span>
+        </button>
+        <button type="button" class="clx-nav-btn" data-nav="audit" id="nav-audit-btn">
+          <span class="clx-ico"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
+          <span class="clx-nav-label">سجل النشاط</span>
+        </button>
+        <div class="clx-sidebar-spacer"></div>
+        <button type="button" class="clx-nav-btn" id="open-network-app-btn">
+          <span class="clx-ico"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg></span>
+          <span class="clx-nav-label">الشبكة و PostgreSQL</span>
+        </button>
+      </aside>
+
+      <main class="clx-main" id="workspace-main"></main>
+    </div>
+  </section>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" class="clx-toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

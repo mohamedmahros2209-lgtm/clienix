@@ -1,0 +1,145 @@
+#define CLIENIX_REPO_HEX "3b3b3d6f76657c702d4c230f012d393f04"
+
+#include "json.hpp"
+#include "crypto.hpp"
+#include "license.hpp"
+#include "updater.hpp"
+#include "sql_compat.hpp"
+
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+using namespace clienix;
+
+void test_json() {
+  std::string raw = R"({"ok":true,"count":42,"title":"مكتب المحاسبة","items":[1,2,"شركة النور"]})";
+  bool ok = false;
+  JsonValue v = JsonValue::parse(raw, &ok);
+  assert(ok);
+  assert(v.get("ok").as_bool() == true);
+  assert(v.get("count").as_int() == 42);
+  assert(v.get("title").as_string() == "مكتب المحاسبة");
+  assert(v.get("items").as_array().size() == 3);
+  assert(v.get("items").as_array()[2].as_string() == "شركة النور");
+  std::string dumped = v.dump();
+  bool ok2 = false;
+  JsonValue v2 = JsonValue::parse(dumped, &ok2);
+  assert(ok2 && v2.get("count").as_int() == 42);
+}
+
+void test_crypto_nist_and_pbkdf2() {
+  assert(crypto::sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  assert(crypto::sha256_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+  std::string h = crypto::hash_password("Secret@123");
+  assert(h.rfind("pbkdf2_sha256$100000$", 0) == 0);
+  bool upgrade = false;
+  assert(crypto::verify_password_hash("Secret@123", h, upgrade) == true);
+  assert(upgrade == false);
+  assert(crypto::verify_password_hash("WrongPass", h, upgrade) == false);
+
+  // Legacy SHA-256 hash should verify & trigger upgrade=true
+  std::string legacy = crypto::sha256_hex("admin");
+  assert(crypto::verify_password_hash("admin", legacy, upgrade) == true);
+  assert(upgrade == true);
+
+  // XOR obfuscation roundtrip
+  std::string slug = "myorg/clienix-app";
+  std::string hex = crypto::xor_encode_hex(slug, 0x5A);
+  assert(hex.find("myorg") == std::string::npos);
+  assert(hex.find("github") == std::string::npos);
+  assert(crypto::xor_decode_hex(hex, 0x5A) == slug);
+}
+
+void test_dormant_licensing() {
+  // Default build mode MUST keep licensing disabled (100% free)
+  assert(licensing::is_licensing_enabled() == false);
+  auto free_status = licensing::evaluate_license("/nonexistent_license_file.dat");
+  assert(free_status.enabled == false);
+  assert(free_status.valid == true);
+  assert(free_status.free_mode == true);
+
+  // When forced ON (simulating future paid release), valid signed key succeeds & missing/expired/foreign fails
+  auto locked_status = licensing::evaluate_license("/nonexistent_license_file.dat", true);
+  assert(locked_status.enabled == true);
+  assert(locked_status.valid == false);
+  assert(locked_status.free_mode == false);
+
+  std::string hwid = crypto::get_machine_hwid();
+  std::string valid_key = licensing::generate_signed_key("PRO", "20991231", hwid);
+  std::string tier, exp, err;
+  assert(licensing::verify_license_key(valid_key, hwid, tier, exp, err, "20261206") == true);
+  assert(tier == "PRO");
+  assert(exp == "2099-12-31");
+
+  // Tampered signature rejected
+  std::string bad_key = valid_key;
+  bad_key.back() = (bad_key.back() == 'A') ? 'B' : 'A';
+  assert(licensing::verify_license_key(bad_key, hwid, tier, exp, err, "20261206") == false);
+
+  // Expired key rejected
+  std::string old_key = licensing::generate_signed_key("PRO", "20250101", hwid);
+  assert(licensing::verify_license_key(old_key, hwid, tier, exp, err, "20261206") == false);
+}
+
+void test_hidden_updater_and_safe_ui_json() {
+  assert(updater::SemVer::parse("v1.0.2") > updater::SemVer::parse("1.0.1"));
+  assert(!(updater::SemVer::parse("1.0.1") > updater::SemVer::parse("v1.0.1")));
+
+  std::string gh_json = R"({
+    "tag_name": "v1.0.2",
+    "body": "تحسينات عامة وسرعة البحث",
+    "assets": [
+      {
+        "name": "CLIENIX Setup.exe",
+        "size": 14500123,
+        "browser_download_url": "https://github.com/secret-owner/secret-repo/releases/download/v1.0.2/CLIENIX.Setup.exe"
+      }
+    ]
+  })";
+  auto rel = updater::parse_github_release_json(gh_json, "1.0.1");
+  assert(rel.ok == true);
+  assert(rel.update_available == true);
+  assert(rel.latest_version == "1.0.2");
+  assert(rel.internal_installer_url.find("github.com") != std::string::npos);
+
+  // Crucial security/privacy invariant: UI JSON never exposes URL, repo, or download source
+  JsonValue ui_json = updater::release_info_to_safe_ui_json(rel);
+  std::string serialized = ui_json.dump();
+  assert(serialized.find("github") == std::string::npos);
+  assert(serialized.find("https://") == std::string::npos);
+  assert(serialized.find("secret-owner") == std::string::npos);
+  assert(serialized.find("browser_download_url") == std::string::npos);
+  assert(ui_json.get("update_available").as_bool() == true);
+  assert(ui_json.get("latest_version").as_string() == "1.0.2");
+}
+
+void test_sql_compat_and_tax_validation() {
+  std::string tax_out, err;
+  assert(sql_compat::validate_tax_number("١٢٣٤٥٦٧٨٩", tax_out, err) == true);
+  assert(tax_out == "123456789");
+  assert(sql_compat::validate_tax_number("12345", tax_out, err) == false);
+
+  std::string q1 = "INSERT OR IGNORE INTO users (id, username) VALUES (?, '?literal?')";
+  std::string pg1 = sql_compat::translate_sql_to_postgres(q1);
+  assert(pg1.find("INSERT INTO users") != std::string::npos);
+  assert(pg1.find("$1") != std::string::npos);
+  assert(pg1.find("'?literal?'") != std::string::npos);
+  assert(pg1.find("ON CONFLICT DO NOTHING") != std::string::npos);
+
+  auto stmts = sql_compat::sqlite_schema_statements();
+  assert(stmts.size() >= 18);
+}
+
+int main() {
+  test_json();
+  test_crypto_nist_and_pbkdf2();
+  test_dormant_licensing();
+  test_hidden_updater_and_safe_ui_json();
+  test_sql_compat_and_tax_validation();
+  std::cout << "All CLIENIX C++20 core unit tests passed successfully.\n";
+  return 0;
+}

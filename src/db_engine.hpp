@@ -1,0 +1,160 @@
+#pragma once
+
+#include "json.hpp"
+
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#ifndef CLIENIX_APP_VERSION
+#define CLIENIX_APP_VERSION "1.0.1"
+#endif
+
+namespace clienix::db {
+
+struct DbParam {
+  enum class Kind { Null, Int, Double, Text };
+  Kind kind = Kind::Null;
+  int64_t int_val = 0;
+  double double_val = 0.0;
+  std::string text_val;
+
+  static DbParam null() { return DbParam{Kind::Null, 0, 0.0, ""}; }
+  static DbParam from_int(int64_t v) { return DbParam{Kind::Int, v, 0.0, ""}; }
+  static DbParam from_double(double v) { return DbParam{Kind::Double, 0, v, ""}; }
+  static DbParam from_text(std::string v) { return DbParam{Kind::Text, 0, 0.0, std::move(v)}; }
+};
+
+using DbRow = JsonObject;
+using DbRows = std::vector<DbRow>;
+
+struct PgConfig {
+  std::string host = "127.0.0.1";
+  int port = 5432;
+  std::string dbname = "clienix";
+  std::string user = "clienix_app";
+  std::string password = "";
+  std::string sslmode = "prefer";
+};
+
+class DbEngine {
+public:
+  DbEngine();
+  ~DbEngine();
+
+  bool init_runtime(const std::string& app_dir, std::string& err_out);
+  void shutdown();
+
+  // Office & DB Configuration
+  JsonValue get_runtime_info() const;
+  JsonValue get_ui_prefs() const;
+  bool save_ui_prefs(const JsonValue& prefs);
+  JsonValue load_login_prefs() const;
+  bool save_login_prefs(bool remember, const std::string& username, const std::string& password);
+
+  bool test_postgres(const PgConfig& cfg, std::string& msg_out);
+  bool set_db_config(const std::string& backend,
+                     const PgConfig& cfg,
+                     const std::string& data_dir,
+                     std::string& err_out);
+  bool migrate_sqlite_to_postgres(const std::string& sqlite_path,
+                                  const PgConfig& cfg,
+                                  std::string& summary_out);
+
+  // Sync & Auth
+  int64_t get_sync_version();
+  JsonValue verify_user(const std::string& username, const std::string& password);
+  JsonValue check_user_status(const std::string& username);
+  void update_user_presence(const std::string& username, bool online);
+
+  // Clients
+  JsonValue list_clients(bool archived_only, const std::string& actor_username);
+  JsonValue get_client_details(int64_t client_id);
+  JsonValue add_client(const JsonValue& payload, const std::string& actor_username);
+  JsonValue update_client(int64_t client_id, const JsonValue& payload, const std::string& actor_username);
+  JsonValue set_client_archived(int64_t client_id, bool archived, const std::string& actor_username);
+  JsonValue delete_client(int64_t client_id, const std::string& actor_username);
+  JsonValue save_clients_order(const JsonValue& ordered_ids);
+
+  // Multi-file numbers
+  JsonValue add_client_file(int64_t client_id, const JsonValue& payload, const std::string& actor_username);
+  JsonValue toggle_client_file_hidden(int64_t file_id, bool hidden, const std::string& actor_username);
+
+  // Custom fields
+  JsonValue list_custom_fields();
+  JsonValue add_custom_field(const std::string& label, const std::string& actor_username);
+  JsonValue delete_custom_field(const std::string& field_key, const std::string& actor_username);
+
+  // Folders
+  JsonValue list_client_folders(int64_t client_id);
+  JsonValue add_folder(int64_t client_id, int64_t parent_id, int64_t file_id, const std::string& name, const std::string& actor_username);
+  JsonValue rename_folder(int64_t folder_id, const std::string& new_name, const std::string& actor_username);
+  JsonValue delete_folder(int64_t folder_id, const std::string& actor_username);
+
+  // Documents
+  JsonValue list_folder_documents(int64_t client_id, int64_t folder_id);
+  JsonValue add_documents(int64_t client_id, int64_t folder_id, const std::string& title, const std::string& year,
+                          const std::vector<std::string>& source_paths, const std::string& actor_username);
+  JsonValue update_document(int64_t doc_id, const std::string& title, const std::string& year, const std::string& actor_username);
+  JsonValue move_document(int64_t doc_id, int64_t target_folder_id, const std::string& actor_username);
+  JsonValue delete_document(int64_t doc_id, const std::string& actor_username);
+  JsonValue search_documents(const std::string& query, const std::string& actor_username);
+  std::string resolve_doc_abs_path(int64_t doc_id);
+
+  // Portals & Reminders
+  JsonValue list_client_portals(int64_t client_id);
+  JsonValue save_client_portal(int64_t client_id, const JsonValue& payload, const std::string& actor_username);
+  JsonValue list_reminders(int64_t client_id);
+  JsonValue list_upcoming_reminders();
+  JsonValue add_reminder(int64_t client_id, const std::string& title, const std::string& due_date, const std::string& actor_username);
+  JsonValue toggle_reminder(int64_t reminder_id, bool done, const std::string& actor_username);
+  JsonValue delete_reminder(int64_t reminder_id, const std::string& actor_username);
+
+  // Users & RBAC
+  JsonValue list_users();
+  JsonValue add_user(const JsonValue& payload, const std::string& actor_username);
+  JsonValue update_user(int64_t user_id, const JsonValue& payload, const std::string& actor_username);
+  JsonValue set_user_active(int64_t user_id, bool active, const std::string& actor_username);
+  JsonValue delete_user(int64_t user_id, const std::string& actor_username);
+
+  // Audit & Backup & Excel/CSV
+  JsonValue list_audit_log(const std::string& filter_user, const std::string& filter_query);
+  JsonValue create_backup(const std::string& dest_file, const std::string& actor_username);
+  JsonValue import_clients_csv(const std::string& csv_path, const std::string& actor_username);
+  JsonValue export_clients_csv(const std::string& dest_csv_path);
+
+  std::string app_dir() const { return app_dir_; }
+  std::string archive_dir() const { return archive_dir_; }
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+  mutable std::recursive_mutex mu_;
+
+  std::string app_dir_;
+  std::string data_dir_;
+  std::string db_path_;
+  std::string archive_dir_;
+  std::string backend_ = "sqlite";
+  PgConfig pg_cfg_;
+
+  bool is_pg() const { return backend_ == "postgres"; }
+  std::string config_file_path() const;
+  std::string ui_prefs_file_path() const;
+  std::string login_prefs_file_path() const;
+  void load_office_config();
+  bool save_office_config() const;
+  bool ensure_schema(std::string& err_out);
+  void ensure_client_default_folders(int64_t client_id, bool is_vat, bool is_withholding);
+  int64_t get_or_create_folder(int64_t client_id, int64_t parent_id, int64_t file_id, const std::string& name);
+  void bump_sync();
+  void log_action(const std::string& username, const std::string& action, const std::string& details);
+
+  bool exec_sql(const std::string& sql, const std::vector<DbParam>& params = {}, std::string* err = nullptr);
+  int64_t insert_returning_id(const std::string& sql, const std::vector<DbParam>& params = {}, std::string* err = nullptr);
+  DbRows query_rows(const std::string& sql, const std::vector<DbParam>& params = {}, std::string* err = nullptr);
+};
+
+} // namespace clienix::db
