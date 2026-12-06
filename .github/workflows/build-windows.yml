@@ -131,13 +131,16 @@ jobs:
             Where-Object { $_.Name -match '^(libpq|libcrypto|libssl|libintl|libiconv|zlib|libwinpthread|libeay32|ssleay32|libgcc|libstdc\+\+)' } |
             ForEach-Object { Copy-Item $_.FullName $stage -Force }
 
-          # Copy stage_app next to installer/setup_installer.iss and compile single CLIENIX Setup.exe ONLY
-          $issStage = Join-Path $root 'installer\stage_app'
-          if (Test-Path $issStage) { Remove-Item $issStage -Recurse -Force }
-          Copy-Item $stage $issStage -Recurse -Force
+          # Verify staged files exist before running Inno Setup
+          Write-Host "STAGE = $stage"
+          if (-not (Test-Path "$stage\clienix.ico")) { throw "clienix.ico missing in $stage" }
+          if (-not (Test-Path "$stage\CLIENIX.exe")) { throw "CLIENIX.exe missing in $stage" }
+          Get-ChildItem $stage | Select-Object Name, Length | Format-Table | Out-String | Write-Host
 
+          # Compile installer using the absolute stage path (no copy step needed)
           Push-Location (Join-Path $root 'installer')
-          & $env:ISCC_EXE "/DMyAppVersion=$tag" setup_installer.iss
+          & $env:ISCC_EXE "/DMyAppVersion=$tag" "/DStageDir=$stage" setup_installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
           Pop-Location
 
           New-Item -ItemType Directory -Path "$env:GITHUB_WORKSPACE\release_artifacts" -Force | Out-Null
