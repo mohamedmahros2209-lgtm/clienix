@@ -79,6 +79,35 @@ std::string trim_str(const std::string& s) {
   return s.substr(a, b - a);
 }
 
+// UTF-8 <-> filesystem path helpers (std::filesystem narrow strings use the ANSI code page on Windows,
+// which corrupts Arabic file/folder names, so every UTF-8 string is converted explicitly).
+fs::path u8p(const std::string& s) {
+#ifdef _WIN32
+  if (s.empty()) return fs::path();
+  int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+  if (len <= 1) return fs::path();
+  std::wstring w(static_cast<size_t>(len - 1), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), len);
+  return fs::path(w);
+#else
+  return fs::path(s);
+#endif
+}
+
+std::string p8(const fs::path& p) {
+#ifdef _WIN32
+  std::wstring w = p.wstring();
+  if (w.empty()) return std::string();
+  int len = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
+  if (len <= 1) return std::string();
+  std::string out(static_cast<size_t>(len - 1), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, out.data(), len, nullptr, nullptr);
+  return out;
+#else
+  return p.string();
+#endif
+}
+
 std::string read_text_file(const fs::path& p) {
   std::ifstream in(p, std::ios::binary);
   if (!in) return "";
@@ -106,6 +135,9 @@ bool write_text_file_atomic(const fs::path& p, const std::string& text) {
     return false;
   }
 }
+
+std::string read_text_file(const std::string& p) { return read_text_file(u8p(p)); }
+bool write_text_file_atomic(const std::string& p, const std::string& text) { return write_text_file_atomic(u8p(p), text); }
 
 std::string role_label_ar(const std::string& role) {
   if (role == "admin") return "مدير عام";
@@ -210,7 +242,7 @@ struct DbEngine::Impl {
 #ifdef CLIENIX_HAS_SQLITE
   sqlite3* get_sqlite(const std::string& path, std::string* err) {
     if (sqlite_conn) return sqlite_conn;
-    fs::path p(path);
+    fs::path p = u8p(path);
     if (p.has_parent_path()) fs::create_directories(p.parent_path());
     if (sqlite3_open(path.c_str(), &sqlite_conn) != SQLITE_OK) {
       if (err) *err = sqlite_conn ? sqlite3_errmsg(sqlite_conn) : "Failed to open SQLite";
@@ -258,21 +290,21 @@ void DbEngine::shutdown() {
 }
 
 std::string DbEngine::config_file_path() const {
-  return (fs::path(app_dir_) / "office_config.json").string();
+  return p8(u8p(app_dir_) / "office_config.json");
 }
 
 std::string DbEngine::ui_prefs_file_path() const {
-  return (fs::path(app_dir_) / "ui_prefs.json").string();
+  return p8(u8p(app_dir_) / "ui_prefs.json");
 }
 
 std::string DbEngine::login_prefs_file_path() const {
 #ifdef _WIN32
-  const char* local_app = std::getenv("LOCALAPPDATA");
+  const wchar_t* local_app = _wgetenv(L"LOCALAPPDATA");
   if (local_app && *local_app) {
-    return (fs::path(local_app) / "CLIENIX" / "login_prefs.json").string();
+    return p8(fs::path(local_app) / L"CLIENIX" / L"login_prefs.json");
   }
 #endif
-  return (fs::path(app_dir_) / "login_prefs.json").string();
+  return p8(u8p(app_dir_) / "login_prefs.json");
 }
 
 void DbEngine::load_office_config() {
@@ -305,10 +337,10 @@ void DbEngine::load_office_config() {
     }
   }
 
-  db_path_ = (fs::path(data_dir_) / "archive.db").string();
-  archive_dir_ = (fs::path(data_dir_) / "Archive").string();
+  db_path_ = p8(u8p(data_dir_) / "archive.db");
+  archive_dir_ = p8(u8p(data_dir_) / "Archive");
   std::error_code ec;
-  fs::create_directories(archive_dir_, ec);
+  fs::create_directories(u8p(archive_dir_), ec);
 }
 
 bool DbEngine::save_office_config() const {
@@ -620,7 +652,7 @@ bool DbEngine::save_login_prefs(bool remember, const std::string& username, cons
   std::string u = trim_str(username);
   if (!remember || u.empty()) {
     std::error_code ec;
-    fs::remove(login_prefs_file_path(), ec);
+    fs::remove(u8p(login_prefs_file_path()), ec);
     return true;
   }
   JsonValue payload = JsonValue::object();
@@ -666,22 +698,22 @@ bool DbEngine::set_db_config(const std::string& backend,
   backend_ = (to_lower_ascii(backend) == "postgres") ? "postgres" : "sqlite";
   pg_cfg_ = cfg;
   data_dir_ = trim_str(data_dir).empty() ? app_dir_ : trim_str(data_dir);
-  db_path_ = (fs::path(data_dir_) / "archive.db").string();
-  archive_dir_ = (fs::path(data_dir_) / "Archive").string();
+  db_path_ = p8(u8p(data_dir_) / "archive.db");
+  archive_dir_ = p8(u8p(data_dir_) / "Archive");
   impl_->close_connections();
 
   if (!ensure_schema(err_out)) {
     backend_ = old_backend;
     pg_cfg_ = old_pg;
     data_dir_ = old_data_dir;
-    db_path_ = (fs::path(data_dir_) / "archive.db").string();
-    archive_dir_ = (fs::path(data_dir_) / "Archive").string();
+    db_path_ = p8(u8p(data_dir_) / "archive.db");
+    archive_dir_ = p8(u8p(data_dir_) / "Archive");
     impl_->close_connections();
     return false;
   }
 
   std::error_code ec;
-  fs::create_directories(archive_dir_, ec);
+  fs::create_directories(u8p(archive_dir_), ec);
   save_office_config();
   return true;
 }
@@ -690,7 +722,7 @@ bool DbEngine::migrate_sqlite_to_postgres(const std::string& sqlite_path,
                                           const PgConfig& cfg,
                                           std::string& summary_out) {
 #if defined(CLIENIX_HAS_SQLITE) && defined(CLIENIX_HAS_LIBPQ)
-  if (!fs::exists(sqlite_path)) {
+  if (!fs::exists(u8p(sqlite_path))) {
     summary_out = "ملف قاعدة البيانات غير موجود: " + sqlite_path;
     return false;
   }
@@ -1001,7 +1033,7 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
     }
   }
 
-  fs::path client_disk = fs::path(archive_dir_) / sql_compat::safe_fs_name(file_no + (file_sub.empty() ? "" : "_" + file_sub) + " - " + name);
+  fs::path client_disk = u8p(archive_dir_) / u8p(sql_compat::safe_fs_name(file_no + (file_sub.empty() ? "" : "_" + file_sub) + " - " + name));
   std::error_code ec;
   fs::create_directories(client_disk, ec);
 
@@ -1228,26 +1260,26 @@ JsonValue DbEngine::add_documents(int64_t client_id, int64_t folder_id, const st
     if (!fl.empty()) folder_name = sql_compat::safe_fs_name(fl[0]["folder_name"].as_string());
   }
 
-  fs::path target_dir = fs::path(archive_dir_) / client_dir_name / folder_name / sql_compat::safe_fs_name(year.empty() ? "2026" : year);
+  fs::path target_dir = u8p(archive_dir_) / u8p(client_dir_name) / u8p(folder_name) / u8p(sql_compat::safe_fs_name(year.empty() ? "2026" : year));
   std::error_code ec;
   fs::create_directories(target_dir, ec);
 
   int added = 0;
   for (const auto& src_str : source_paths) {
-    fs::path src(src_str);
+    fs::path src = u8p(src_str);
     if (!fs::exists(src, ec)) continue;
-    std::string fname = sql_compat::safe_fs_name(src.filename().string());
-    fs::path dest = target_dir / fname;
+    std::string fname = sql_compat::safe_fs_name(p8(src.filename()));
+    fs::path dest = target_dir / u8p(fname);
     int counter = 1;
     while (fs::exists(dest, ec)) {
-      dest = target_dir / (src.stem().string() + "_" + std::to_string(counter++) + src.extension().string());
+      dest = target_dir / u8p(p8(src.stem()) + "_" + std::to_string(counter++) + p8(src.extension()));
     }
     if (!fs::copy_file(src, dest, fs::copy_options::overwrite_existing, ec)) continue;
 
-    std::string stored_rel = fs::relative(dest, fs::path(data_dir_), ec).string();
-    if (stored_rel.empty() || stored_rel.rfind("..", 0) == 0) stored_rel = dest.string();
+    std::string stored_rel = p8(fs::relative(dest, u8p(data_dir_), ec));
+    if (stored_rel.empty() || stored_rel.rfind("..", 0) == 0) stored_rel = p8(dest);
 
-    std::string doc_title = trim_str(title).empty() ? src.stem().string() : (source_paths.size() == 1 ? trim_str(title) : trim_str(title) + " - " + src.stem().string());
+    std::string doc_title = trim_str(title).empty() ? p8(src.stem()) : (source_paths.size() == 1 ? trim_str(title) : trim_str(title) + " - " + p8(src.stem()));
     int64_t did = insert_returning_id(
       "INSERT INTO documents (client_id, doc_title, doc_year, file_path, uploaded_at, folder_id) VALUES (?, ?, ?, ?, ?, ?)",
       {DbParam::from_int(client_id),
@@ -1258,7 +1290,7 @@ JsonValue DbEngine::add_documents(int64_t client_id, int64_t folder_id, const st
        folder_id > 0 ? DbParam::from_int(folder_id) : DbParam::null()});
 
     if (did > 0) {
-      std::string ext = to_lower_ascii(src.extension().string());
+      std::string ext = to_lower_ascii(p8(src.extension()));
       std::string raw_txt;
       if (ext == ".txt" || ext == ".csv") raw_txt = read_text_file(dest);
       std::string combined = doc_title + " " + fname + " " + raw_txt;
@@ -1299,7 +1331,7 @@ JsonValue DbEngine::delete_document(int64_t doc_id, const std::string& actor_use
   exec_sql("DELETE FROM documents WHERE id = ?", {DbParam::from_int(doc_id)});
   if (!abs.empty()) {
     std::error_code ec;
-    fs::remove(abs, ec);
+    fs::remove(u8p(abs), ec);
   }
   log_action(actor_username, "حذف مستند", "doc_id=" + std::to_string(doc_id));
   bump_sync();
@@ -1326,13 +1358,14 @@ JsonValue DbEngine::search_documents(const std::string& query, const std::string
 std::string DbEngine::resolve_doc_abs_path(int64_t doc_id) {
   auto rows = query_rows("SELECT file_path FROM documents WHERE id = ?", {DbParam::from_int(doc_id)});
   if (rows.empty()) return "";
-  fs::path fp(rows[0]["file_path"].as_string());
-  if (fp.is_absolute() && fs::exists(fp)) return fp.string();
-  fs::path c1 = fs::path(data_dir_) / fp;
-  if (fs::exists(c1)) return c1.string();
-  fs::path c2 = fs::path(archive_dir_) / fp;
-  if (fs::exists(c2)) return c2.string();
-  return c1.string();
+  fs::path fp = u8p(rows[0]["file_path"].as_string());
+  std::error_code ec;
+  if (fp.is_absolute() && fs::exists(fp, ec)) return p8(fp);
+  fs::path c1 = u8p(data_dir_) / fp;
+  if (fs::exists(c1, ec)) return p8(c1);
+  fs::path c2 = u8p(archive_dir_) / fp;
+  if (fs::exists(c2, ec)) return p8(c2);
+  return p8(c1);
 }
 
 JsonValue DbEngine::list_client_portals(int64_t client_id) {
