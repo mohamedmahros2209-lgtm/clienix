@@ -20,6 +20,13 @@ jobs:
   build-windows-setup:
     runs-on: windows-latest
     steps:
+      - name: Configure Git hash algorithm (SHA-256 / SHA-1)
+        shell: powershell
+        run: |
+          if ("${{ github.sha }}".Length -eq 64) {
+            echo "GIT_DEFAULT_HASH=sha256" >> $env:GITHUB_ENV
+          }
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
