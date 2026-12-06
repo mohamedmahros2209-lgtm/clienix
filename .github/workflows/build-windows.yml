@@ -97,7 +97,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $root = $env:CLIENIX_SRC
-          cl /std:c++20 /EHsc /utf-8 /D_CRT_SECURE_NO_WARNINGS /I"$root\src" "$root\tests\test_core.cpp" /Fe:"$env:TEMP\clienix_tests.exe"
+          cl /std:c++20 /EHsc /utf-8 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /I"$root\src" "$root\tests\test_core.cpp" /Fe:"$env:TEMP\clienix_tests.exe"
           & "$env:TEMP\clienix_tests.exe"
 
       - name: Compile C++20 CLIENIX & Build Single CLIENIX Setup.exe
