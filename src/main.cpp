@@ -360,7 +360,7 @@ void trigger_background_update_install(AppState* state, const std::string& rpc_i
     bool started = clienix::updater::download_and_run_silent_installer(install_dir, err);
     clienix::JsonValue msg = clienix::JsonValue::object();
     msg["id"] = rpc_id;
-    msg["result"] = clienix::JsonValue(JsonObject{{"ok", started}, {"error", err}, {"restarting", started}});
+    msg["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", started}, {"error", err}, {"restarting", started}});
     auto* heap_str = new std::string(msg.dump());
     PostMessageW(hwnd, WM_CLIENIX_ASYNC_RESULT, started ? 1 : 0, reinterpret_cast<LPARAM>(heap_str));
   }).detach();
