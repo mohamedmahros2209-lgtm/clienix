@@ -299,6 +299,7 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
   if (method == "add_folder") return state.db.add_folder(p.get("client_id").as_int(), p.get("parent_id").as_int(0), p.get("file_id").as_int(0), p.get("folder_name").as_string(), state.active_user);
   if (method == "rename_folder") return state.db.rename_folder(p.get("folder_id").as_int(), p.get("folder_name").as_string(), state.active_user);
   if (method == "delete_folder") return state.db.delete_folder(p.get("folder_id").as_int(), state.active_user);
+  if (method == "restore_default_folders") return state.db.restore_default_folders(p.get("client_id").as_int(), state.active_user);
 
   // Documents
   if (method == "list_documents") return state.db.list_folder_documents(p.get("client_id").as_int(), p.get("folder_id").as_int(0));
