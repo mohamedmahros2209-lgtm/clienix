@@ -105,7 +105,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $root = (Resolve-Path $env:CLIENIX_SRC).Path
-          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v', 'V') } else { '1.0.2' }
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v', 'V') } else { '1.0.3' }
 
           # XOR-encode repository slug so the online update source never appears in plaintext UI/binary strings
           $repoBytes = [System.Text.Encoding]::UTF8.GetBytes($env:GITHUB_REPOSITORY)
