@@ -1,15 +1,3 @@
--- ============================================================================
--- CLIENIX v1.0.1 (C++ Edition) - PostgreSQL 17 / 18 Full Schema Script
--- يبني قاعدة البيانات الكاملة المتوافقة 100% مع برنامج CLIENIX (14 جدولًا + الفهارس)
--- غيّر كلمة المرور 'CLIENIX_StrongPass_2026' إلى كلمة مرور قوية من اختيارك قبل التنفيذ
---
--- طريقة التشغيل الموصى بها (عبر psql بأمر واحد):
---   psql -U postgres -f setup_postgres.sql
---
--- إذا كنت تستخدم pgAdmin (Query Tool):
---   1) نفّذ [الجزء الأول] فقط وأنت متصل بقاعدة postgres
---   2) ثم افتح Query Tool جديدًا على قاعدة clienix ونفّذ [الجزء الثاني] بدون سطر \c clienix
--- ============================================================================
 
 -- ========================= [الجزء الأول: على قاعدة postgres] =========================
 
@@ -62,6 +50,7 @@ CREATE TABLE IF NOT EXISTS clients (
     activity TEXT NOT NULL DEFAULT '',
     phone TEXT NOT NULL DEFAULT '',
     contact_person TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     archived INTEGER NOT NULL DEFAULT 0,
     is_vat INTEGER NOT NULL DEFAULT 0,
