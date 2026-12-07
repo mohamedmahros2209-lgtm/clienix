@@ -355,7 +355,11 @@
 
   function openBackupModal() {
     const rt = state.runtime || {};
-    const curDays = Number(rt.auto_backup_interval_days || 7);
+    const ab = rt.auto_backup || {};
+    const bkEnabled = ab.enabled !== undefined ? Boolean(ab.enabled) : Boolean(rt.auto_backup_enabled);
+    const curDays = Number(ab.interval_days ?? rt.auto_backup_interval_days ?? 7);
+    const bkFolder = ab.folder ?? rt.auto_backup_folder ?? '';
+    const bkLastAt = ab.last_backup_at ?? rt.auto_backup_last_at ?? '';
     const presetVals = [1, 7, 14, 30];
     const isCustom = !presetVals.includes(curDays);
 
@@ -366,7 +370,7 @@
           <div class="clx-form-grid">
             <div class="clx-field clx-col-span-2">
               <label class="clx-check-label">
-                <input type="checkbox" id="bk-enabled" ${rt.auto_backup_enabled ? 'checked' : ''} />
+                <input type="checkbox" id="bk-enabled" ${bkEnabled ? 'checked' : ''} />
                 <span>تفعيل النسخ الاحتياطي التلقائي</span>
               </label>
             </div>
@@ -387,13 +391,13 @@
             <div class="clx-field clx-col-span-2">
               <label for="bk-folder">مجلد حفظ النسخ الاحتياطية</label>
               <div style="display:flex;gap:8px;">
-                <input id="bk-folder" class="clx-input" dir="ltr" value="${escapeHtml(rt.auto_backup_folder || '')}" placeholder="اختر مجلدًا على الجهاز أو الشبكة..." />
+                <input id="bk-folder" class="clx-input" dir="ltr" value="${escapeHtml(bkFolder)}" placeholder="اختر مجلدًا على الجهاز أو الشبكة..." />
                 <button type="button" class="clx-btn clx-btn-secondary" id="bk-pick-dir">تصفح</button>
               </div>
             </div>
           </div>
           <div style="font-size:12px;color:var(--clx-ink-muted);margin-top:6px;">
-            آخر نسخة تلقائية: <span dir="ltr">${escapeHtml(rt.auto_backup_last_at || 'لم يتم التنفيذ بعد')}</span>
+            آخر نسخة تلقائية: <span dir="ltr">${escapeHtml(bkLastAt || 'لم يتم التنفيذ بعد')}</span>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
             <button type="button" class="clx-btn clx-btn-primary" id="bk-save-cfg">حفظ إعدادات التلقائي</button>

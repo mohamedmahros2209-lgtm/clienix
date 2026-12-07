@@ -647,21 +647,33 @@ bool DbEngine::ensure_schema(std::string& err_out) {
       return false;
     }
   }
-  // Lightweight migrations for existing databases (ignored if columns already exist)
-  {
+  // Lightweight migrations for existing databases BEFORE post-migration indexes
+  if (is_pg()) {
+    const char* pg_migs[] = {
+      "ALTER TABLE clients ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_ts BIGINT NOT NULL DEFAULT 0",
+      "ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_by TEXT NOT NULL DEFAULT ''"
+    };
+    for (const char* msql : pg_migs) {
+      if (!exec_sql(msql, {}, &err_out)) {
+        exec_sql("SELECT pg_advisory_unlock(72109481)");
+        return false;
+      }
+    }
+  } else {
     std::string ignore_err;
-    if (is_pg()) {
-      exec_sql("ALTER TABLE clients ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
-      exec_sql("ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0", {}, &ignore_err);
-      exec_sql("ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
-      exec_sql("ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_ts BIGINT NOT NULL DEFAULT 0", {}, &ignore_err);
-      exec_sql("ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_by TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
-    } else {
-      exec_sql("ALTER TABLE clients ADD COLUMN address TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
-      exec_sql("ALTER TABLE documents ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0", {}, &ignore_err);
-      exec_sql("ALTER TABLE documents ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
-      exec_sql("ALTER TABLE documents ADD COLUMN deleted_ts INTEGER NOT NULL DEFAULT 0", {}, &ignore_err);
-      exec_sql("ALTER TABLE documents ADD COLUMN deleted_by TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
+    exec_sql("ALTER TABLE clients ADD COLUMN address TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
+    exec_sql("ALTER TABLE documents ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0", {}, &ignore_err);
+    exec_sql("ALTER TABLE documents ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
+    exec_sql("ALTER TABLE documents ADD COLUMN deleted_ts INTEGER NOT NULL DEFAULT 0", {}, &ignore_err);
+    exec_sql("ALTER TABLE documents ADD COLUMN deleted_by TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
+  }
+  for (const auto& idx_stmt : sql_compat::post_migration_index_statements()) {
+    if (!exec_sql(idx_stmt, {}, &err_out)) {
+      if (is_pg()) exec_sql("SELECT pg_advisory_unlock(72109481)");
+      return false;
     }
   }
   purge_expired_trash();

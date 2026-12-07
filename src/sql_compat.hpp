@@ -278,11 +278,16 @@ inline std::vector<std::string> sqlite_schema_statements() {
     "updated_at TEXT DEFAULT CURRENT_TIMESTAMP)",
 
     "CREATE INDEX IF NOT EXISTS idx_documents_client_folder ON documents(client_id, folder_id)",
-    "CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents(is_deleted, deleted_ts)",
     "CREATE INDEX IF NOT EXISTS idx_documents_year ON documents(doc_year)",
     "CREATE INDEX IF NOT EXISTS idx_client_files_cid ON client_files(client_id)",
     "CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(client_id, done, due_date)",
     "CREATE INDEX IF NOT EXISTS idx_audit_username ON audit_log(username)"
+  };
+}
+
+inline std::vector<std::string> post_migration_index_statements() {
+  return {
+    "CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents(is_deleted, deleted_ts)"
   };
 }
 

@@ -134,6 +134,12 @@ void test_sql_compat_and_tax_validation() {
 
   auto stmts = sql_compat::sqlite_schema_statements();
   assert(stmts.size() >= 18);
+  for (const auto& s : stmts) {
+    assert(s.find("idx_documents_deleted") == std::string::npos);
+  }
+  auto post_idx = sql_compat::post_migration_index_statements();
+  assert(!post_idx.empty());
+  assert(post_idx[0].find("idx_documents_deleted") != std::string::npos);
 }
 
 void test_xlsx_compat() {

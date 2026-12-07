@@ -198,6 +198,12 @@ CREATE TABLE IF NOT EXISTS user_presence (
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT '';
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_ts BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_by TEXT NOT NULL DEFAULT '';
+
 CREATE INDEX IF NOT EXISTS idx_documents_client_folder ON documents (client_id, folder_id);
 CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents (is_deleted, deleted_ts);
 CREATE INDEX IF NOT EXISTS idx_documents_year ON documents (doc_year);
