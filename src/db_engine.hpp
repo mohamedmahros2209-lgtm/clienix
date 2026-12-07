@@ -92,6 +92,7 @@ public:
   JsonValue add_folder(int64_t client_id, int64_t parent_id, int64_t file_id, const std::string& name, const std::string& actor_username);
   JsonValue rename_folder(int64_t folder_id, const std::string& new_name, const std::string& actor_username);
   JsonValue delete_folder(int64_t folder_id, const std::string& actor_username);
+  JsonValue restore_default_folders(int64_t client_id, const std::string& actor_username);
 
   // Documents
   JsonValue list_folder_documents(int64_t client_id, int64_t folder_id);
