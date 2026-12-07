@@ -74,6 +74,7 @@ public:
 
   // Sync & Auth
   int64_t get_sync_version();
+  bool is_admin_user(const std::string& actor_username);
   JsonValue verify_user(const std::string& username, const std::string& password);
   JsonValue check_user_status(const std::string& username);
   void update_user_presence(const std::string& username, bool online);
@@ -105,9 +106,10 @@ public:
 
   // Documents & 90-Day Recycle Bin
   JsonValue list_folder_documents(int64_t client_id, int64_t folder_id);
-  JsonValue add_documents(int64_t client_id, int64_t folder_id, const std::string& title, const std::string& year,
-                          const std::vector<std::string>& source_paths, const std::string& actor_username);
-  JsonValue update_document(int64_t doc_id, const std::string& title, const std::string& year, const std::string& actor_username);
+  JsonValue add_documents(int64_t client_id, int64_t folder_id, const std::string& title, const std::string& doc_date,
+                          const std::string& year, const std::vector<std::string>& source_paths, const std::string& actor_username);
+  JsonValue update_document(int64_t doc_id, const std::string& title, const std::string& doc_date,
+                            const std::string& year, int64_t folder_id, const std::string& actor_username);
   JsonValue move_document(int64_t doc_id, int64_t target_folder_id, const std::string& actor_username);
   JsonValue delete_document(int64_t doc_id, const std::string& actor_username);
   JsonValue search_documents(const std::string& query, const std::string& actor_username);
@@ -142,6 +144,7 @@ public:
   JsonValue run_auto_backup_if_due(bool force, const std::string& actor_username);
   JsonValue import_clients_sheet(const std::string& file_path, const std::string& actor_username);
   JsonValue export_clients_template_xlsx(const std::string& dest_xlsx_path);
+  JsonValue export_clients_xlsx(const std::string& dest_xlsx_path);
   JsonValue import_clients_csv(const std::string& csv_path, const std::string& actor_username);
   JsonValue export_clients_csv(const std::string& dest_csv_path);
 

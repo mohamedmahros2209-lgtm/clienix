@@ -134,9 +134,15 @@ void test_sql_compat_and_tax_validation() {
 
   auto stmts = sql_compat::sqlite_schema_statements();
   assert(stmts.size() >= 18);
+  bool found_doc_date = false;
   for (const auto& s : stmts) {
     assert(s.find("idx_documents_deleted") == std::string::npos);
+    if (s.find("CREATE TABLE IF NOT EXISTS documents") != std::string::npos &&
+        s.find("doc_date TEXT") != std::string::npos) {
+      found_doc_date = true;
+    }
   }
+  assert(found_doc_date);
   auto post_idx = sql_compat::post_migration_index_statements();
   assert(!post_idx.empty());
   assert(post_idx[0].find("idx_documents_deleted") != std::string::npos);
@@ -170,7 +176,33 @@ void test_xlsx_compat() {
   assert(col_map.activity == 5);
   assert(col_map.phone == 6);
 
-  // 2. CSV semicolon Arabic row + shorthand file/sub
+  // 2. Full client export .xlsx roundtrip + XML escaping
+  assert(xlsx_compat::xml_escape("A & B <C> \"D\" 'E'") == "A &amp; B &lt;C&gt; &quot;D&quot; &apos;E&apos;");
+  xlsx_compat::ImportedClientRow row1;
+  row1.client_name = "شركة الأمل & النجاح";
+  row1.file_number = "204";
+  row1.file_sub = "1";
+  row1.tax_number = "987654321";
+  row1.commercial_register = "44556";
+  row1.address = "الجيزة";
+  row1.activity = "مقاولات";
+  row1.phone = "01234567890";
+  row1.contact_person = "أحمد علي";
+  row1.notes = "ملحوظة <هامة>";
+  auto exp_xlsx = xlsx_compat::generate_clients_xlsx_bytes({row1});
+  assert(exp_xlsx.size() > 300);
+  std::vector<std::vector<std::string>> exp_parsed;
+  assert(xlsx_compat::parse_xlsx_bytes(exp_xlsx, exp_parsed, err));
+  assert(exp_parsed.size() == 2);
+  assert(exp_parsed[0][0] == "اسم العميل");
+  assert(exp_parsed[0][2] == "الفرعي");
+  assert(exp_parsed[1][0] == "شركة الأمل & النجاح");
+  assert(exp_parsed[1][1] == "204");
+  assert(exp_parsed[1][2] == "1");
+  assert(exp_parsed[1][3] == "987654321");
+  assert(exp_parsed[1][9] == "ملحوظة <هامة>");
+
+  // 3. CSV semicolon Arabic row + shorthand file/sub
   std::string csv =
     "اسم العميل;رقم الملف;رقم التسجيل;رقم السجل;العنوان;النشاط;رقم التليفون\r\n"
     "شركة النور للتجارة;105/2;١٢٣٤٥٦٧٨٩;77889;القاهرة - مدينة نصر;استيراد وتصدير;01012345678\r\n";

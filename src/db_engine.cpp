@@ -651,6 +651,7 @@ bool DbEngine::ensure_schema(std::string& err_out) {
   if (is_pg()) {
     const char* pg_migs[] = {
       "ALTER TABLE clients ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE documents ADD COLUMN IF NOT EXISTS doc_date TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_ts BIGINT NOT NULL DEFAULT 0",
@@ -665,6 +666,7 @@ bool DbEngine::ensure_schema(std::string& err_out) {
   } else {
     std::string ignore_err;
     exec_sql("ALTER TABLE clients ADD COLUMN address TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
+    exec_sql("ALTER TABLE documents ADD COLUMN doc_date TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN deleted_ts INTEGER NOT NULL DEFAULT 0", {}, &ignore_err);
@@ -713,6 +715,14 @@ void DbEngine::log_action(const std::string& username, const std::string& action
 int64_t DbEngine::get_sync_version() {
   auto rows = query_rows("SELECT version FROM sync_meta WHERE id = 1");
   return rows.empty() ? 1 : rows[0]["version"].as_int(1);
+}
+
+bool DbEngine::is_admin_user(const std::string& actor_username) {
+  std::string clean = trim_str(actor_username);
+  if (clean.empty()) return false;
+  auto rows = query_rows("SELECT role, is_active FROM users WHERE username = ?", {DbParam::from_text(clean)});
+  if (rows.empty()) return false;
+  return rows[0]["role"].as_string() == "admin" && rows[0]["is_active"].as_int(1) != 0;
 }
 
 JsonValue DbEngine::get_runtime_info() const {
@@ -1267,8 +1277,26 @@ JsonValue DbEngine::set_client_archived(int64_t client_id, bool archived, const 
 }
 
 JsonValue DbEngine::delete_client(int64_t client_id, const std::string& actor_username) {
-  exec_sql("DELETE FROM clients WHERE id = ?", {DbParam::from_int(client_id)});
-  log_action(actor_username, "حذف عميل", "ID=" + std::to_string(client_id));
+  if (!is_admin_user(actor_username)) {
+    return make_error("حذف العملاء متاح للمدير العام فقط.");
+  }
+  auto cl = query_rows("SELECT client_name, file_number FROM clients WHERE id = ?", {DbParam::from_int(client_id)});
+  if (cl.empty()) return make_error("العميل غير موجود.");
+
+  auto docs = query_rows("SELECT id FROM documents WHERE client_id = ?", {DbParam::from_int(client_id)});
+  for (const auto& d : docs) {
+    std::string abs = resolve_doc_abs_path(d.at("id").as_int(0));
+    if (!abs.empty()) {
+      std::error_code ec;
+      fs::remove(u8p(abs), ec);
+    }
+  }
+
+  std::string err;
+  if (!exec_sql("DELETE FROM clients WHERE id = ?", {DbParam::from_int(client_id)}, &err)) {
+    return make_error(err.empty() ? "تعذر حذف العميل." : err);
+  }
+  log_action(actor_username, "حذف عميل", cl[0]["client_name"].as_string() + " (" + cl[0]["file_number"].as_string() + ")");
   bump_sync();
   return make_ok();
 }
@@ -1409,7 +1437,7 @@ JsonValue DbEngine::restore_default_folders(int64_t client_id, const std::string
 }
 
 JsonValue DbEngine::list_folder_documents(int64_t client_id, int64_t folder_id) {
-  std::string sql = "SELECT id, client_id, doc_title, doc_year, file_path, uploaded_at, folder_id FROM documents WHERE client_id = ? AND COALESCE(is_deleted, 0) = 0";
+  std::string sql = "SELECT id, client_id, doc_title, doc_year, COALESCE(doc_date, '') AS doc_date, file_path, uploaded_at, folder_id FROM documents WHERE client_id = ? AND COALESCE(is_deleted, 0) = 0";
   std::vector<DbParam> params = {DbParam::from_int(client_id)};
   if (folder_id > 0) {
     sql += " AND folder_id = ?";
@@ -1417,7 +1445,7 @@ JsonValue DbEngine::list_folder_documents(int64_t client_id, int64_t folder_id) 
   } else {
     sql += " AND folder_id IS NULL";
   }
-  sql += " ORDER BY doc_year DESC, id DESC";
+  sql += " ORDER BY COALESCE(NULLIF(doc_date, ''), doc_year) DESC, id DESC";
   auto rows = query_rows(sql, params);
   JsonValue arr = JsonValue::array();
   for (auto& r : rows) arr.as_array_mut().push_back(JsonValue(r));
@@ -1426,11 +1454,22 @@ JsonValue DbEngine::list_folder_documents(int64_t client_id, int64_t folder_id) 
   return res;
 }
 
-JsonValue DbEngine::add_documents(int64_t client_id, int64_t folder_id, const std::string& title, const std::string& year,
-                                  const std::vector<std::string>& source_paths, const std::string& actor_username) {
+JsonValue DbEngine::add_documents(int64_t client_id, int64_t folder_id, const std::string& title, const std::string& doc_date,
+                                  const std::string& year, const std::vector<std::string>& source_paths, const std::string& actor_username) {
   if (source_paths.empty()) return make_error("لم يتم اختيار أي ملفات.");
   auto cl = query_rows("SELECT client_name, file_number, file_sub FROM clients WHERE id = ?", {DbParam::from_int(client_id)});
   if (cl.empty()) return make_error("العميل غير موجود.");
+
+  std::string clean_date = trim_str(doc_date);
+  std::string effective_year = trim_str(year);
+  if (clean_date.size() >= 4 && std::isdigit(static_cast<unsigned char>(clean_date[0])) &&
+      std::isdigit(static_cast<unsigned char>(clean_date[1])) &&
+      std::isdigit(static_cast<unsigned char>(clean_date[2])) &&
+      std::isdigit(static_cast<unsigned char>(clean_date[3]))) {
+    effective_year = clean_date.substr(0, 4);
+  }
+  if (effective_year.empty()) effective_year = now_iso().substr(0, 4);
+  if (clean_date.empty()) clean_date = now_iso().substr(0, 10);
 
   std::string client_dir_name = sql_compat::safe_fs_name(
     cl[0]["file_number"].as_string() +
@@ -1456,7 +1495,7 @@ JsonValue DbEngine::add_documents(int64_t client_id, int64_t folder_id, const st
     }
   }
 
-  fs::path target_dir = u8p(archive_dir_) / u8p(client_dir_name) / u8p(folder_name) / u8p(sql_compat::safe_fs_name(year.empty() ? "2026" : year));
+  fs::path target_dir = u8p(archive_dir_) / u8p(client_dir_name) / u8p(folder_name) / u8p(sql_compat::safe_fs_name(effective_year));
   std::error_code ec;
   fs::create_directories(target_dir, ec);
 
@@ -1476,20 +1515,22 @@ JsonValue DbEngine::add_documents(int64_t client_id, int64_t folder_id, const st
     if (stored_rel.empty() || stored_rel.rfind("..", 0) == 0) stored_rel = p8(dest);
 
     std::string doc_title = trim_str(title).empty() ? p8(src.stem()) : (source_paths.size() == 1 ? trim_str(title) : trim_str(title) + " - " + p8(src.stem()));
+    std::string sys_upload_at = now_iso();
     int64_t did = insert_returning_id(
-      "INSERT INTO documents (client_id, doc_title, doc_year, file_path, uploaded_at, folder_id) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO documents (client_id, doc_title, doc_year, doc_date, file_path, uploaded_at, folder_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
       {DbParam::from_int(client_id),
        DbParam::from_text(doc_title),
-       DbParam::from_text(year.empty() ? "2026" : year),
+       DbParam::from_text(effective_year),
+       DbParam::from_text(clean_date),
        DbParam::from_text(stored_rel),
-       DbParam::from_text(now_iso()),
+       DbParam::from_text(sys_upload_at),
        folder_id > 0 ? DbParam::from_int(folder_id) : DbParam::null()});
 
     if (did > 0) {
       std::string ext = to_lower_ascii(p8(src.extension()));
       std::string raw_txt;
       if (ext == ".txt" || ext == ".csv") raw_txt = read_text_file(dest);
-      std::string combined = doc_title + " " + fname + " " + raw_txt;
+      std::string combined = doc_title + " " + clean_date + " " + fname + " " + raw_txt;
       exec_sql(
         "INSERT INTO document_text_index (doc_id, file_size, file_ext, normalized_text, raw_text) VALUES (?, ?, ?, ?, ?) "
         "ON CONFLICT(doc_id) DO UPDATE SET normalized_text = excluded.normalized_text, raw_text = excluded.raw_text",
@@ -1506,10 +1547,35 @@ JsonValue DbEngine::add_documents(int64_t client_id, int64_t folder_id, const st
   return res;
 }
 
-JsonValue DbEngine::update_document(int64_t doc_id, const std::string& title, const std::string& year, const std::string& actor_username) {
-  exec_sql("UPDATE documents SET doc_title = ?, doc_year = ? WHERE id = ?",
-           {DbParam::from_text(trim_str(title)), DbParam::from_text(trim_str(year)), DbParam::from_int(doc_id)});
-  log_action(actor_username, "تعديل مستند", title);
+JsonValue DbEngine::update_document(int64_t doc_id, const std::string& title, const std::string& doc_date,
+                                    const std::string& year, int64_t folder_id, const std::string& actor_username) {
+  std::string clean_title = trim_str(title);
+  if (clean_title.empty()) return make_error("أدخل اسم المستند.");
+
+  std::string clean_date = trim_str(doc_date);
+  std::string effective_year = trim_str(year);
+  if (clean_date.size() >= 4 && std::isdigit(static_cast<unsigned char>(clean_date[0])) &&
+      std::isdigit(static_cast<unsigned char>(clean_date[1])) &&
+      std::isdigit(static_cast<unsigned char>(clean_date[2])) &&
+      std::isdigit(static_cast<unsigned char>(clean_date[3]))) {
+    effective_year = clean_date.substr(0, 4);
+  }
+  if (effective_year.empty()) effective_year = now_iso().substr(0, 4);
+
+  if (folder_id > 0) {
+    exec_sql("UPDATE documents SET doc_title = ?, doc_date = ?, doc_year = ?, folder_id = ? WHERE id = ?",
+             {DbParam::from_text(clean_title), DbParam::from_text(clean_date), DbParam::from_text(effective_year),
+              DbParam::from_int(folder_id), DbParam::from_int(doc_id)});
+  } else {
+    exec_sql("UPDATE documents SET doc_title = ?, doc_date = ?, doc_year = ? WHERE id = ?",
+             {DbParam::from_text(clean_title), DbParam::from_text(clean_date), DbParam::from_text(effective_year),
+              DbParam::from_int(doc_id)});
+  }
+
+  exec_sql("UPDATE document_text_index SET normalized_text = ? WHERE doc_id = ?",
+           {DbParam::from_text(to_lower_ascii(clean_title + " " + clean_date)), DbParam::from_int(doc_id)});
+
+  log_action(actor_username, "تعديل مستند", clean_title);
   bump_sync();
   return make_ok();
 }
@@ -1557,25 +1623,20 @@ int DbEngine::purge_expired_trash() {
 }
 
 JsonValue DbEngine::list_trash(const std::string& actor_username) {
+  if (!is_admin_user(actor_username)) {
+    return make_error("سلة المهملات متاحة للمدير العام فقط.");
+  }
   purge_expired_trash();
-  auto urows = query_rows("SELECT id, role, client_scope FROM users WHERE username = ?", {DbParam::from_text(actor_username)});
-  bool restricted = (!urows.empty() && urows[0]["role"].as_string() != "admin" && urows[0]["client_scope"].as_string() == "selected");
-  int64_t uid = urows.empty() ? 0 : urows[0]["id"].as_int(0);
 
   std::string sql =
-    "SELECT d.id, d.client_id, c.client_name, c.file_number, d.doc_title, d.doc_year, d.file_path, "
+    "SELECT d.id, d.client_id, c.client_name, c.file_number, d.doc_title, d.doc_year, COALESCE(d.doc_date, '') AS doc_date, d.file_path, "
     "d.deleted_at, d.deleted_ts, d.deleted_by, COALESCE(f.folder_name, 'عام') AS folder_name "
     "FROM documents d JOIN clients c ON c.id = d.client_id "
     "LEFT JOIN folders f ON f.id = d.folder_id "
-    "WHERE COALESCE(d.is_deleted, 0) = 1 ";
-  std::vector<DbParam> params;
-  if (restricted) {
-    sql += "AND d.client_id IN (SELECT client_id FROM user_clients WHERE user_id = ?) ";
-    params.push_back(DbParam::from_int(uid));
-  }
-  sql += "ORDER BY d.deleted_ts DESC, d.id DESC";
+    "WHERE COALESCE(d.is_deleted, 0) = 1 "
+    "ORDER BY d.deleted_ts DESC, d.id DESC";
 
-  auto rows = query_rows(sql, params);
+  auto rows = query_rows(sql, {});
   int64_t now_ts = epoch_seconds();
   JsonValue arr = JsonValue::array();
   for (auto& r : rows) {
@@ -1591,6 +1652,9 @@ JsonValue DbEngine::list_trash(const std::string& actor_username) {
 }
 
 JsonValue DbEngine::restore_document(int64_t doc_id, const std::string& actor_username) {
+  if (!is_admin_user(actor_username)) {
+    return make_error("استعادة المستندات من سلة المهملات متاحة للمدير العام فقط.");
+  }
   auto rows = query_rows("SELECT id, client_id, folder_id, doc_title FROM documents WHERE id = ?", {DbParam::from_int(doc_id)});
   if (rows.empty()) return make_error("المستند غير موجود.");
   int64_t cid = rows[0]["client_id"].as_int(0);
@@ -1613,8 +1677,7 @@ JsonValue DbEngine::restore_document(int64_t doc_id, const std::string& actor_us
 }
 
 JsonValue DbEngine::purge_document_forever(int64_t doc_id, const std::string& actor_username) {
-  auto urows = query_rows("SELECT role FROM users WHERE username = ?", {DbParam::from_text(actor_username)});
-  if (urows.empty() || urows[0]["role"].as_string() != "admin") {
+  if (!is_admin_user(actor_username)) {
     return make_error("الحذف النهائي من سلة المهملات متاح للمدير العام فقط.");
   }
   std::string abs = resolve_doc_abs_path(doc_id);
@@ -1629,8 +1692,7 @@ JsonValue DbEngine::purge_document_forever(int64_t doc_id, const std::string& ac
 }
 
 JsonValue DbEngine::empty_trash(const std::string& actor_username) {
-  auto urows = query_rows("SELECT role FROM users WHERE username = ?", {DbParam::from_text(actor_username)});
-  if (urows.empty() || urows[0]["role"].as_string() != "admin") {
+  if (!is_admin_user(actor_username)) {
     return make_error("إفراغ سلة المهملات متاح للمدير العام فقط.");
   }
   auto items = query_rows("SELECT id FROM documents WHERE COALESCE(is_deleted, 0) = 1");
@@ -1660,7 +1722,7 @@ JsonValue DbEngine::search_documents(const std::string& query, const std::string
 
   std::string q = "%" + to_lower_ascii(trim_str(query)) + "%";
   std::string sql =
-    "SELECT d.id, d.client_id, c.client_name, c.file_number, d.doc_title, d.doc_year, d.file_path, d.uploaded_at "
+    "SELECT d.id, d.client_id, c.client_name, c.file_number, d.doc_title, d.doc_year, COALESCE(d.doc_date, '') AS doc_date, d.file_path, d.uploaded_at, d.folder_id "
     "FROM documents d JOIN clients c ON c.id = d.client_id "
     "LEFT JOIN document_text_index idx ON idx.doc_id = d.id "
     "WHERE COALESCE(d.is_deleted, 0) = 0 "
@@ -2029,6 +2091,31 @@ JsonValue DbEngine::export_clients_template_xlsx(const std::string& dest_xlsx_pa
   auto bytes = xlsx_compat::generate_clients_template_xlsx_bytes();
   if (!write_binary_file_atomic(u8p(dest_xlsx_path), bytes)) {
     return make_error("تعذر حفظ نموذج شيت الإكسل.");
+  }
+  return make_ok();
+}
+
+JsonValue DbEngine::export_clients_xlsx(const std::string& dest_xlsx_path) {
+  auto rows = query_rows("SELECT client_name, file_number, file_sub, tax_number, commercial_register, address, activity, phone, contact_person, notes FROM clients ORDER BY display_order ASC, id ASC");
+  std::vector<xlsx_compat::ImportedClientRow> items;
+  items.reserve(rows.size());
+  for (const auto& r : rows) {
+    xlsx_compat::ImportedClientRow item;
+    item.client_name = r.at("client_name").as_string();
+    item.file_number = r.at("file_number").as_string();
+    item.file_sub = r.at("file_sub").as_string();
+    item.tax_number = r.at("tax_number").as_string();
+    item.commercial_register = r.at("commercial_register").as_string();
+    item.address = r.at("address").as_string();
+    item.activity = r.at("activity").as_string();
+    item.phone = r.at("phone").as_string();
+    item.contact_person = r.at("contact_person").as_string();
+    item.notes = r.at("notes").as_string();
+    items.push_back(std::move(item));
+  }
+  auto bytes = xlsx_compat::generate_clients_xlsx_bytes(items);
+  if (!write_binary_file_atomic(u8p(dest_xlsx_path), bytes)) {
+    return make_error("تعذر حفظ ملف الإكسل.");
   }
   return make_ok();
 }

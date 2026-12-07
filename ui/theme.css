@@ -1059,3 +1059,92 @@ button, input, select, textarea {
   color: var(--clx-ink);
   word-break: break-word;
 }
+
+.clx-nav-btn-danger {
+  color: var(--clx-rose);
+}
+
+.clx-nav-btn-danger:hover {
+  background: var(--clx-rose-soft);
+  color: var(--clx-rose);
+  border-color: rgba(220, 38, 38, 0.25);
+}
+
+.clx-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.clx-settings-card {
+  background: var(--clx-surface-alt);
+  border: 1.5px solid var(--clx-border);
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.clx-settings-card-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--clx-ink);
+}
+
+.clx-settings-card-desc {
+  font-size: 12px;
+  color: var(--clx-ink-muted);
+  line-height: 1.6;
+}
+
+.clx-pdf-export-sheet {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 12mm;
+  }
+  html, body {
+    background: #ffffff !important;
+    color: #0b2247 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  #login-view, #app-shell, #modal-root, #toast-root {
+    display: none !important;
+  }
+  #clx-pdf-export-sheet {
+    display: block !important;
+    direction: rtl;
+    font-family: "Segoe UI", "Tahoma", sans-serif;
+    color: #0b2247;
+    background: #ffffff;
+  }
+  .clx-pdf-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 2px solid #0b2247;
+    padding-bottom: 8px;
+    margin-bottom: 12px;
+  }
+  .clx-pdf-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+  }
+  .clx-pdf-table th,
+  .clx-pdf-table td {
+    border: 1px solid #cbd5e1;
+    padding: 5px 7px;
+    text-align: right;
+  }
+  .clx-pdf-table th {
+    background: #0b2247;
+    color: #ffffff;
+    font-weight: 700;
+  }
+}

@@ -252,8 +252,15 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
     return state.db.check_user_status(state.active_user);
   }
 
-  // Network & Database settings
-  if (method == "test_postgres" || method == "save_db_config" || method == "migrate_sqlite") {
+  // Network & Database settings (allowed before login on login screen, otherwise admin-only)
+  if (method == "test_postgres" || method == "save_db_config" || method == "migrate_sqlite" || method == "pick_data_dir") {
+    if (!state.active_user.empty() && !state.db.is_admin_user(state.active_user)) {
+      return JsonValue(JsonObject{{"ok", false}, {"error", "إعدادات الشبكة و PostgreSQL متاحة للمدير العام فقط."}});
+    }
+    if (method == "pick_data_dir") {
+      std::string dir = win32_pick_folder(state.hwnd);
+      return JsonValue(JsonObject{{"ok", !dir.empty()}, {"path", dir}});
+    }
     db::PgConfig cfg;
     cfg.host = p.get("host").as_string("127.0.0.1");
     cfg.port = static_cast<int>(p.get("port").as_int(5432));
@@ -285,11 +292,6 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
     }
   }
 
-  if (method == "pick_data_dir") {
-    std::string dir = win32_pick_folder(state.hwnd);
-    return JsonValue(JsonObject{{"ok", !dir.empty()}, {"path", dir}});
-  }
-
   // Clients
   if (method == "list_clients") return state.db.list_clients(p.get("archived").as_bool(false), state.active_user);
   if (method == "get_client_details") return state.db.get_client_details(p.get("client_id").as_int());
@@ -318,9 +320,13 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
   if (method == "pick_and_add_documents") {
     auto files = win32_pick_files(state.hwnd, L"كل الملفات\0*.*\0المستندات الشائعة\0*.pdf;*.xlsx;*.xls;*.csv;*.docx;*.doc;*.txt;*.jpg;*.jpeg;*.png\0", true);
     if (files.empty()) return JsonValue(JsonObject{{"ok", false}, {"cancelled", true}});
-    return state.db.add_documents(p.get("client_id").as_int(), p.get("folder_id").as_int(0), p.get("doc_title").as_string(), p.get("doc_year").as_string("2026"), files, state.active_user);
+    return state.db.add_documents(p.get("client_id").as_int(), p.get("folder_id").as_int(0), p.get("doc_title").as_string(),
+                                  p.get("doc_date").as_string(), p.get("doc_year").as_string("2026"), files, state.active_user);
   }
-  if (method == "update_document") return state.db.update_document(p.get("doc_id").as_int(), p.get("doc_title").as_string(), p.get("doc_year").as_string(), state.active_user);
+  if (method == "update_document") {
+    return state.db.update_document(p.get("doc_id").as_int(), p.get("doc_title").as_string(), p.get("doc_date").as_string(),
+                                    p.get("doc_year").as_string(), p.get("folder_id").as_int(0), state.active_user);
+  }
   if (method == "move_document") return state.db.move_document(p.get("doc_id").as_int(), p.get("folder_id").as_int(0), state.active_user);
   if (method == "delete_document") return state.db.delete_document(p.get("doc_id").as_int(), state.active_user);
   if (method == "list_trash") return state.db.list_trash(state.active_user);
@@ -367,15 +373,19 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
   if (method == "toggle_reminder") return state.db.toggle_reminder(p.get("reminder_id").as_int(), p.get("done").as_bool(), state.active_user);
   if (method == "delete_reminder") return state.db.delete_reminder(p.get("reminder_id").as_int(), state.active_user);
 
-  // Users
-  if (method == "list_users") return state.db.list_users();
-  if (method == "add_user") return state.db.add_user(p, state.active_user);
-  if (method == "update_user") return state.db.update_user(p.get("user_id").as_int(), p, state.active_user);
-  if (method == "set_user_active") return state.db.set_user_active(p.get("user_id").as_int(), p.get("active").as_bool(), state.active_user);
-  if (method == "delete_user") return state.db.delete_user(p.get("user_id").as_int(), state.active_user);
-
-  // Audit, Backup & Excel/CSV Import/Export
-  if (method == "list_audit") return state.db.list_audit_log(p.get("username").as_string("all"), p.get("query").as_string(""));
+  // Users & Audit (Admin-only)
+  if (method == "list_users" || method == "add_user" || method == "update_user" ||
+      method == "set_user_active" || method == "delete_user" || method == "list_audit") {
+    if (!state.db.is_admin_user(state.active_user)) {
+      return JsonValue(JsonObject{{"ok", false}, {"error", "هذه الصلاحية متاحة للمدير العام فقط."}});
+    }
+    if (method == "list_users") return state.db.list_users();
+    if (method == "add_user") return state.db.add_user(p, state.active_user);
+    if (method == "update_user") return state.db.update_user(p.get("user_id").as_int(), p, state.active_user);
+    if (method == "set_user_active") return state.db.set_user_active(p.get("user_id").as_int(), p.get("active").as_bool(), state.active_user);
+    if (method == "delete_user") return state.db.delete_user(p.get("user_id").as_int(), state.active_user);
+    if (method == "list_audit") return state.db.list_audit_log(p.get("username").as_string("all"), p.get("query").as_string(""));
+  }
   if (method == "create_backup") {
     std::string dest = win32_pick_save_file(state.hwnd, L"CLIENIX Backup (*.json)\0*.json\0", L"clienix_backup.json", L"json");
     if (dest.empty()) return JsonValue(JsonObject{{"ok", false}, {"cancelled", true}});
@@ -399,6 +409,11 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
     std::string dest = win32_pick_save_file(state.hwnd, L"CSV Excel File (*.csv)\0*.csv\0", L"clienix_clients.csv", L"csv");
     if (dest.empty()) return JsonValue(JsonObject{{"ok", false}, {"cancelled", true}});
     return state.db.export_clients_csv(dest);
+  }
+  if (method == "export_clients_xlsx") {
+    std::string dest = win32_pick_save_file(state.hwnd, L"Excel Workbook (*.xlsx)\0*.xlsx\0", L"clienix_clients.xlsx", L"xlsx");
+    if (dest.empty()) return JsonValue(JsonObject{{"ok", false}, {"cancelled", true}});
+    return state.db.export_clients_xlsx(dest);
   }
   if (method == "import_clients_csv") {
     auto picked = win32_pick_files(state.hwnd, L"Excel & CSV (*.xlsx;*.csv)\0*.xlsx;*.csv\0All Files (*.*)\0*.*\0", false);
@@ -588,6 +603,46 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     }
                     if (method == "install_update") {
                       trigger_background_update_install(&state, id);
+                      return S_OK;
+                    }
+                    if (method == "export_clients_pdf") {
+                      std::string dest = win32_pick_save_file(state.hwnd, L"PDF Document (*.pdf)\0*.pdf\0", L"CLIENIX_Clients.pdf", L"pdf");
+                      if (dest.empty()) {
+                        clienix::JsonValue reply = clienix::JsonValue::object();
+                        reply["id"] = id;
+                        reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"cancelled", true}});
+                        state.post_json(reply);
+                        return S_OK;
+                      }
+                      ComPtr<ICoreWebView2_7> wv7;
+                      if (FAILED(state.webview.As(&wv7)) || !wv7) {
+                        clienix::JsonValue reply = clienix::JsonValue::object();
+                        reply["id"] = id;
+                        reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"error", "تصدير PDF يتطلب WebView2 حديث."}});
+                        state.post_json(reply);
+                        return S_OK;
+                      }
+                      std::wstring wdest = utf8_to_wide(dest);
+                      HRESULT phr = wv7->PrintToPdf(
+                        wdest.c_str(), nullptr,
+                        Callback<ICoreWebView2PrintToPdfCompletedHandler>(
+                          [&state, id](HRESULT hr, BOOL isOk) -> HRESULT {
+                            clienix::JsonValue reply = clienix::JsonValue::object();
+                            reply["id"] = id;
+                            bool good = SUCCEEDED(hr) && isOk == TRUE;
+                            reply["result"] = clienix::JsonValue(clienix::JsonObject{
+                              {"ok", good},
+                              {"error", good ? "" : "تعذر إنشاء ملف PDF."}
+                            });
+                            state.post_json(reply);
+                            return S_OK;
+                          }).Get());
+                      if (FAILED(phr)) {
+                        clienix::JsonValue reply = clienix::JsonValue::object();
+                        reply["id"] = id;
+                        reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"error", "تعذر بدء تصدير PDF."}});
+                        state.post_json(reply);
+                      }
                       return S_OK;
                     }
 

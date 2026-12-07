@@ -201,6 +201,7 @@ inline std::vector<std::string> sqlite_schema_statements() {
     "client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,"
     "doc_title TEXT NOT NULL,"
     "doc_year TEXT NOT NULL,"
+    "doc_date TEXT NOT NULL DEFAULT '',"
     "file_path TEXT NOT NULL,"
     "uploaded_at TEXT DEFAULT CURRENT_TIMESTAMP,"
     "folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,"

@@ -717,6 +717,155 @@ inline std::vector<uint8_t> build_store_zip(const std::vector<std::pair<std::str
   return out;
 }
 
+struct ImportedClientRow {
+  std::string client_name;
+  std::string file_number;
+  std::string file_sub;
+  std::string tax_number;
+  std::string commercial_register;
+  std::string address;
+  std::string activity;
+  std::string phone;
+  std::string contact_person;
+  std::string notes;
+};
+
+inline std::string xml_escape(const std::string& in) {
+  std::string out;
+  out.reserve(in.size() + 16);
+  for (char c : in) {
+    unsigned char uc = static_cast<unsigned char>(c);
+    if (c == '&') out += "&amp;";
+    else if (c == '<') out += "&lt;";
+    else if (c == '>') out += "&gt;";
+    else if (c == '"') out += "&quot;";
+    else if (c == '\'') out += "&apos;";
+    else if (uc < 0x20 && uc != '\t' && uc != '\n' && uc != '\r') continue;
+    else out.push_back(c);
+  }
+  return out;
+}
+
+inline std::string col_index_to_letters(int idx) {
+  std::string res;
+  int n = idx + 1;
+  while (n > 0) {
+    int rem = (n - 1) % 26;
+    res.push_back(static_cast<char>('A' + rem));
+    n = (n - 1) / 26;
+  }
+  std::reverse(res.begin(), res.end());
+  return res;
+}
+
+inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<ImportedClientRow>& rows) {
+  const std::string content_types =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+    "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+    "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+    "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
+    "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+    "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
+    "</Types>";
+
+  const std::string rels_root =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>"
+    "</Relationships>";
+
+  const std::string workbook =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
+    "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
+    "<sheets><sheet name=\"العملاء\" sheetId=\"1\" r:id=\"rId1\"/></sheets>"
+    "</workbook>";
+
+  const std::string wb_rels =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>"
+    "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
+    "</Relationships>";
+
+  const std::string styles =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+    "<fonts count=\"2\">"
+    "<font><sz val=\"11\"/><name val=\"Segoe UI\"/></font>"
+    "<font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"Segoe UI\"/></font>"
+    "</fonts>"
+    "<fills count=\"3\">"
+    "<fill><patternFill patternType=\"none\"/></fill>"
+    "<fill><patternFill patternType=\"gray125\"/></fill>"
+    "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF0B2247\"/><bgColor indexed=\"64\"/></patternFill></fill>"
+    "</fills>"
+    "<borders count=\"2\">"
+    "<border><left/><right/><top/><bottom/><diagonal/></border>"
+    "<border><left style=\"thin\"/><right style=\"thin\"/><top style=\"thin\"/><bottom style=\"thin\"/><diagonal/></border>"
+    "</borders>"
+    "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
+    "<cellXfs count=\"3\">"
+    "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
+    "<xf numFmtId=\"49\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>"
+    "<xf numFmtId=\"49\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
+    "</cellXfs>"
+    "</styleSheet>";
+
+  std::string sheet1 =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+    "<sheetViews><sheetView rightToLeft=\"1\" workbookViewId=\"0\"/></sheetViews>"
+    "<cols>"
+    "<col min=\"1\" max=\"1\" width=\"28\" customWidth=\"1\"/>"
+    "<col min=\"2\" max=\"2\" width=\"16\" customWidth=\"1\"/>"
+    "<col min=\"3\" max=\"3\" width=\"14\" customWidth=\"1\"/>"
+    "<col min=\"4\" max=\"4\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"5\" max=\"5\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"6\" max=\"6\" width=\"28\" customWidth=\"1\"/>"
+    "<col min=\"7\" max=\"7\" width=\"22\" customWidth=\"1\"/>"
+    "<col min=\"8\" max=\"8\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"9\" max=\"9\" width=\"20\" customWidth=\"1\"/>"
+    "<col min=\"10\" max=\"10\" width=\"26\" customWidth=\"1\"/>"
+    "</cols>"
+    "<sheetData>";
+
+  const std::vector<std::string> headers = {
+    "اسم العميل", "رقم الملف", "الفرعي", "رقم التسجيل", "رقم السجل",
+    "العنوان", "النشاط", "رقم التليفون", "المسؤول", "ملاحظات"
+  };
+
+  auto append_row = [&](int row_num, const std::vector<std::string>& vals, const char* style_id, bool header_ht) {
+    sheet1 += "<row r=\"" + std::to_string(row_num) + "\"";
+    if (header_ht) sheet1 += " ht=\"26\" customHeight=\"1\"";
+    sheet1 += ">";
+    for (int c = 0; c < static_cast<int>(vals.size()); ++c) {
+      sheet1 += "<c r=\"" + col_index_to_letters(c) + std::to_string(row_num) + "\" t=\"inlineStr\" s=\"" + style_id + "\"><is><t>" + xml_escape(vals[static_cast<size_t>(c)]) + "</t></is></c>";
+    }
+    sheet1 += "</row>";
+  };
+
+  append_row(1, headers, "1", true);
+  int rnum = 2;
+  for (const auto& cl : rows) {
+    append_row(rnum++, {
+      cl.client_name, cl.file_number, cl.file_sub, cl.tax_number, cl.commercial_register,
+      cl.address, cl.activity, cl.phone, cl.contact_person, cl.notes
+    }, "2", false);
+  }
+  sheet1 += "</sheetData></worksheet>";
+
+  return build_store_zip({
+    {"[Content_Types].xml", content_types},
+    {"_rels/.rels", rels_root},
+    {"xl/workbook.xml", workbook},
+    {"xl/_rels/workbook.xml.rels", wb_rels},
+    {"xl/styles.xml", styles},
+    {"xl/worksheets/sheet1.xml", sheet1},
+  });
+}
+
 inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
   const std::string content_types =
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
@@ -817,19 +966,6 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
     {"xl/worksheets/sheet1.xml", sheet1},
   });
 }
-
-struct ImportedClientRow {
-  std::string client_name;
-  std::string file_number;
-  std::string file_sub;
-  std::string tax_number;
-  std::string commercial_register;
-  std::string address;
-  std::string activity;
-  std::string phone;
-  std::string contact_person;
-  std::string notes;
-};
 
 struct ClientSheetColumnMap {
   int name = 0;
