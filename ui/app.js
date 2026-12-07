@@ -520,7 +520,7 @@
       main.innerHTML = `
         <div class="clx-kpi-grid">
           <div class="clx-kpi-card"><span class="clx-kpi-label">${archived ? 'العملاء المؤرشفون' : 'العملاء النشطين'}</span><span class="clx-kpi-value">${state.clients.length}</span></div>
-          <div class="clx-kpi-card"><span class="clx-kpi-label">إجمالي المستندات</span><span class="clx-kpi-value">${state.clients.reduce((s, c) => s + Number(c.docs_count || 0), 0)}</span></div>
+          <div class="clx-kpi-card"><span class="clx-kpi-label">${archived ? 'العملاء النشطين' : 'العملاء المحفوظون (المؤرشفون)'}</span><span class="clx-kpi-value">${archived ? Number(r.active_total || 0) : Number(r.archived_total || 0)}</span></div>
           <div class="clx-kpi-card"><span class="clx-kpi-label">تنبيهات الاستحقاق المفتوحة</span><span class="clx-kpi-value">${state.clients.reduce((s, c) => s + Number(c.open_reminders || 0), 0)}</span></div>
         </div>
         <div class="clx-panel">
@@ -544,7 +544,6 @@
                   <th colspan="2">رقم الملف</th>
                   <th rowspan="2">التسجيل الضريبي</th>
                   <th rowspan="2">السجل التجاري</th>
-                  <th rowspan="2">المستندات</th>
                   <th rowspan="2">إجراءات</th>
                 </tr>
                 <tr>
@@ -553,7 +552,7 @@
                 </tr>
               </thead>
               <tbody>
-                ${filtered.length === 0 ? '<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--clx-ink-muted);">لا توجد سجلات مطابقة.</td></tr>' :
+                ${filtered.length === 0 ? '<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--clx-ink-muted);">لا توجد سجلات مطابقة.</td></tr>' :
                   filtered.map((c, i) => `
                     <tr>
                       <td>${i + 1}</td>
@@ -562,7 +561,6 @@
                       <td dir="ltr">${escapeHtml(c.file_sub)}</td>
                       <td dir="ltr">${escapeHtml(c.tax_number)}</td>
                       <td dir="ltr">${escapeHtml(c.commercial_register)}</td>
-                      <td><span class="clx-badge clx-badge-cyan">${Number(c.docs_count || 0)} ملف</span></td>
                       <td>
                         <button type="button" class="clx-btn clx-btn-secondary open-client-btn" data-id="${c.id}">فتح الملف</button>
                       </td>
@@ -730,6 +728,9 @@
         <div class="clx-field"><label>السجل التجاري</label><input id="cm-comm" class="clx-input" dir="ltr" value="${escapeHtml(c.commercial_register)}" /></div>
         <div class="clx-field"><label>النشاط</label><input id="cm-act" class="clx-input" value="${escapeHtml(c.activity)}" /></div>
         <div class="clx-field"><label>رقم الهاتف</label><input id="cm-phone" class="clx-input" dir="ltr" value="${escapeHtml(c.phone)}" /></div>
+        <div class="clx-field clx-col-span-2"><label>العنوان</label><input id="cm-address" class="clx-input" value="${escapeHtml(c.address)}" /></div>
+        <div class="clx-field"><label>المسؤول / جهة الاتصال</label><input id="cm-contact" class="clx-input" value="${escapeHtml(c.contact_person)}" /></div>
+        <div class="clx-field"><label>ملاحظات</label><input id="cm-notes" class="clx-input" value="${escapeHtml(c.notes)}" /></div>
         <div class="clx-field clx-col-span-2">
           <label class="clx-check-label"><input type="checkbox" id="cm-vat" ${c.is_vat ? 'checked' : ''} /> <span>مسجّل قيمة مضافة</span></label>
           <label class="clx-check-label" style="margin-right:16px;"><input type="checkbox" id="cm-wh" ${c.is_withholding ? 'checked' : ''} /> <span>خاضع للخصم والتحصيل</span></label>
@@ -749,6 +750,9 @@
           commercial_register: document.getElementById('cm-comm').value,
           activity: document.getElementById('cm-act').value,
           phone: document.getElementById('cm-phone').value,
+          address: document.getElementById('cm-address').value,
+          contact_person: document.getElementById('cm-contact').value,
+          notes: document.getElementById('cm-notes').value,
           is_vat: document.getElementById('cm-vat').checked,
           is_withholding: document.getElementById('cm-wh').checked,
         };
@@ -756,10 +760,77 @@
         if (res.ok) {
           closeModal();
           showToast('تم حفظ العميل بنجاح.');
-          void renderWorkspace();
+          if (existing) void openClientWorkspace(c.id); else void renderWorkspace();
         } else {
           showToast(res.error || 'تعذر الحفظ.');
         }
+      };
+    });
+  }
+
+  function perm(key) {
+    const u = state.user;
+    if (!u) return false;
+    if (u.role === 'admin') return true;
+    return u[key] === true || Number(u[key]) === 1;
+  }
+
+  function askConfirm(title, message, yesLabel, onYes) {
+    openModal(title, `
+      <p style="margin:0 0 6px;line-height:1.7;">${escapeHtml(message)}</p>
+      <div class="clx-modal-footer">
+        <button type="button" class="clx-btn clx-btn-secondary" id="cf-no">إلغاء</button>
+        <button type="button" class="clx-btn clx-btn-danger" id="cf-yes">${escapeHtml(yesLabel)}</button>
+      </div>
+    `, () => {
+      document.getElementById('cf-no').onclick = () => closeModal();
+      document.getElementById('cf-yes').onclick = async () => { closeModal(); await onYes(); };
+    });
+  }
+
+  function openNameModal(title, label, initial, saveLabel, onSave) {
+    openModal(title, `
+      <div class="clx-field"><label for="nm-input">${escapeHtml(label)}</label><input id="nm-input" class="clx-input" value="${escapeHtml(initial || '')}" /></div>
+      <div class="clx-modal-footer"><button type="button" class="clx-btn clx-btn-primary" id="nm-save">${escapeHtml(saveLabel)}</button></div>
+    `, () => {
+      const inp = document.getElementById('nm-input');
+      inp.focus();
+      const go = async () => {
+        const v = inp.value.trim();
+        if (!v) { showToast('أدخل الاسم أولًا.'); return; }
+        closeModal();
+        await onSave(v);
+      };
+      document.getElementById('nm-save').onclick = go;
+      inp.onkeydown = (e) => { if (e.key === 'Enter') void go(); };
+    });
+  }
+
+  function infoItem(label, value, ltr) {
+    const v = String(value == null ? '' : value).trim();
+    return `<div class="clx-info-item"><span class="clx-info-label">${escapeHtml(label)}</span><span class="clx-info-value" ${ltr ? 'dir="ltr"' : ''}>${v ? escapeHtml(v) : '—'}</span></div>`;
+  }
+
+  function folderCardHtml(f, withDelete) {
+    return `
+      <div class="clx-folder-card" data-fid="${f.id}">
+        <div class="clx-ico-folder"></div>
+        <div style="font-weight:700;">${escapeHtml(f.folder_name)}</div>
+        <div style="font-size:12px;color:var(--clx-ink-muted);">${f.docs_count} مستند · ${f.sub_count} مجلد فرعي</div>
+        ${withDelete ? `<button type="button" class="clx-btn clx-btn-danger folder-del-btn" data-fid="${f.id}" data-name="${escapeHtml(f.folder_name)}" style="padding:4px 10px;font-size:12px;align-self:flex-start;">حذف</button>` : ''}
+      </div>`;
+  }
+
+  function bindFolderDelete(onDone) {
+    document.querySelectorAll('.folder-del-btn').forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        const fid = Number(b.getAttribute('data-fid'));
+        askConfirm('حذف مجلد', `سيتم حذف المجلد «${b.getAttribute('data-name')}» وكل مجلداته الفرعية الفارغة. هل أنت متأكد؟`, 'حذف', async () => {
+          const res = await callBackend('delete_folder', { folder_id: fid });
+          if (res && res.ok) { showToast('تم حذف المجلد.'); onDone(); }
+          else showToast((res && res.error) || 'تعذر حذف المجلد.');
+        });
       };
     });
   }
@@ -770,82 +841,130 @@
     const client = det.client;
     const fl = await callBackend('list_folders', { client_id: clientId });
     const folders = fl.folders || [];
+    const roots = folders.filter((f) => !f.parent_id);
     const main = document.getElementById('workspace-main');
+    const canDelete = perm('can_delete');
+    const canEdit = perm('can_edit');
+    const canAdd = perm('can_add');
 
     main.innerHTML = `
       <div class="clx-panel">
         <div class="clx-toolbar">
           <div>
             <h2 style="margin:0;">${escapeHtml(client.client_name)}</h2>
-            <div style="font-size:12px;color:var(--clx-ink-muted);margin-top:4px;">ملف ${escapeHtml(client.file_number)} · ضريبي ${escapeHtml(client.tax_number)}</div>
+            <div style="font-size:12px;color:var(--clx-ink-muted);margin-top:4px;">ملف ${escapeHtml(client.file_number)}${client.file_sub ? ' / ' + escapeHtml(client.file_sub) : ''} · إجمالي المستندات ${Number(client.docs_total || 0)}</div>
           </div>
           <div class="clx-toolbar-group">
             <button type="button" class="clx-btn clx-btn-secondary" id="back-to-clients">رجوع للعملاء</button>
-            <button type="button" class="clx-btn clx-btn-primary" id="new-folder-btn">+ مجلد جديد</button>
-            <button type="button" class="clx-btn clx-btn-secondary" id="edit-client-btn">تعديل العميل</button>
+            <button type="button" class="clx-btn clx-btn-secondary" id="open-portals-btn">المنظومة الإلكترونية</button>
+            ${canEdit ? '<button type="button" class="clx-btn clx-btn-secondary" id="edit-client-btn">تعديل العميل</button>' : ''}
+          </div>
+        </div>
+        <div class="clx-info-grid">
+          ${infoItem('اسم العميل', client.client_name)}
+          ${infoItem('العنوان', client.address)}
+          ${infoItem('رقم الهاتف', client.phone, true)}
+          ${infoItem('المسؤول / جهة الاتصال', client.contact_person)}
+          ${infoItem('النشاط', client.activity)}
+          ${infoItem('التسجيل الضريبي', client.tax_number, true)}
+          ${infoItem('السجل التجاري', client.commercial_register, true)}
+          ${infoItem('ملاحظات', client.notes)}
+        </div>
+      </div>
+      <div class="clx-panel">
+        <div class="clx-toolbar">
+          <h3 style="margin:0;">المجلدات الرئيسية</h3>
+          <div class="clx-toolbar-group">
+            ${canAdd ? '<button type="button" class="clx-btn clx-btn-primary" id="new-folder-btn">+ مجلد رئيسي</button>' : ''}
+            ${canAdd ? '<button type="button" class="clx-btn clx-btn-secondary" id="restore-folders-btn">استعادة المجلدات الافتراضية</button>' : ''}
           </div>
         </div>
         <div class="clx-folders-grid">
-          ${folders.filter((f) => !f.parent_id).map((f) => `
-            <div class="clx-folder-card" data-fid="${f.id}">
-              <div class="clx-ico-folder"></div>
-              <div style="font-weight:700;">${escapeHtml(f.folder_name)}</div>
-              <div style="font-size:12px;color:var(--clx-ink-muted);">${f.docs_count} مستند · ${f.sub_count} مجلد فرعي</div>
-            </div>
-          `).join('')}
+          ${roots.length === 0 ? '<div style="color:var(--clx-ink-muted);padding:10px;">لا توجد مجلدات. استخدم «استعادة المجلدات الافتراضية» أو أضف مجلدًا.</div>' : roots.map((f) => folderCardHtml(f, canDelete)).join('')}
         </div>
       </div>`;
 
     main.insertAdjacentHTML('beforeend', '<div class="clx-panel" id="client-reminders"></div>');
     void renderClientReminders(clientId);
+
     document.getElementById('back-to-clients').onclick = () => renderWorkspace();
-    document.getElementById('edit-client-btn').onclick = () => openClientModal(client);
-    document.getElementById('new-folder-btn').onclick = () => {
-      openModal('إنشاء مجلد جديد', `
-        <div class="clx-field"><label>اسم المجلد</label><input id="nf-name" class="clx-input" /></div>
-        <div class="clx-modal-footer"><button type="button" class="clx-btn clx-btn-primary" id="nf-save">إنشاء</button></div>
-      `, () => {
-        document.getElementById('nf-save').onclick = async () => {
-          await callBackend('add_folder', { client_id: clientId, parent_id: 0, folder_name: document.getElementById('nf-name').value });
-          closeModal();
-          void openClientWorkspace(clientId);
-        };
+    document.getElementById('open-portals-btn').onclick = () => openPortalsView(client);
+    const editBtn = document.getElementById('edit-client-btn');
+    if (editBtn) editBtn.onclick = () => openClientModal(client);
+    const newBtn = document.getElementById('new-folder-btn');
+    if (newBtn) {
+      newBtn.onclick = () => openNameModal('مجلد رئيسي جديد', 'اسم المجلد', '', 'إنشاء', async (name) => {
+        const res = await callBackend('add_folder', { client_id: clientId, parent_id: 0, folder_name: name });
+        if (!res.ok) showToast(res.error || 'تعذر إنشاء المجلد.');
+        void openClientWorkspace(clientId);
       });
-    };
+    }
+    const restoreBtn = document.getElementById('restore-folders-btn');
+    if (restoreBtn) {
+      restoreBtn.onclick = async () => {
+        await callBackend('restore_default_folders', { client_id: clientId });
+        showToast('تمت استعادة المجلدات الافتراضية.');
+        void openClientWorkspace(clientId);
+      };
+    }
     document.querySelectorAll('.clx-folder-card').forEach((card) => {
-      card.onclick = () => openFolderView(client, folders, Number(card.getAttribute('data-fid')));
+      card.onclick = () => openFolderView(client, Number(card.getAttribute('data-fid')));
     });
+    bindFolderDelete(() => openClientWorkspace(clientId));
   }
 
-  async function openFolderView(client, allFolders, folderId) {
-    const folder = allFolders.find((f) => f.id === folderId);
+  async function openFolderView(client, folderId) {
+    const fl = await callBackend('list_folders', { client_id: client.id });
+    const all = fl.folders || [];
+    const folder = all.find((f) => Number(f.id) === folderId);
+    if (!folder) { void openClientWorkspace(client.id); return; }
+
+    const chain = [];
+    let cur = folder;
+    for (let guard = 0; cur && guard < 16; guard += 1) {
+      chain.unshift(cur);
+      cur = cur.parent_id ? all.find((f) => Number(f.id) === Number(cur.parent_id)) : null;
+    }
+    const subs = all.filter((f) => Number(f.parent_id) === folderId);
     const docsRes = await callBackend('list_documents', { client_id: client.id, folder_id: folderId });
     const docs = docsRes.documents || [];
     const main = document.getElementById('workspace-main');
+    const canDelete = perm('can_delete');
+    const canAdd = perm('can_add');
+    const canUpload = perm('can_upload');
+    const canEdit = perm('can_edit');
+    const goBack = () => {
+      if (folder.parent_id) void openFolderView(client, Number(folder.parent_id));
+      else void openClientWorkspace(client.id);
+    };
 
     main.innerHTML = `
       <div class="clx-panel">
         <div class="clx-toolbar">
-          <div><h2 style="margin:0;">${escapeHtml(client.client_name)} › ${escapeHtml(folder?.folder_name || '')}</h2></div>
+          <div><h2 style="margin:0;">${escapeHtml(client.client_name)} › ${chain.map((f) => escapeHtml(f.folder_name)).join(' › ')}</h2></div>
           <div class="clx-toolbar-group">
-            <button type="button" class="clx-btn clx-btn-secondary" id="back-client-btn">رجوع للمجلدات</button>
-            <button type="button" class="clx-btn clx-btn-primary" id="upload-docs-btn">+ رفع مستندات</button>
+            <button type="button" class="clx-btn clx-btn-secondary" id="back-client-btn">رجوع</button>
+            ${canAdd ? '<button type="button" class="clx-btn clx-btn-secondary" id="new-sub-btn">+ مجلد فرعي</button>' : ''}
+            ${canEdit ? '<button type="button" class="clx-btn clx-btn-secondary" id="rename-folder-btn">تغيير الاسم</button>' : ''}
+            ${canDelete ? '<button type="button" class="clx-btn clx-btn-danger" id="delete-folder-btn">حذف المجلد</button>' : ''}
+            ${canUpload ? '<button type="button" class="clx-btn clx-btn-primary" id="upload-docs-btn">+ رفع مستندات</button>' : ''}
           </div>
         </div>
+        ${subs.length ? `<div class="clx-folders-grid" style="margin-bottom:18px;">${subs.map((f) => folderCardHtml(f, canDelete)).join('')}</div>` : ''}
         <div class="clx-table-wrap">
-          <table class="clx-table">
-            <thead><tr><th>العنوان</th><th>السنة</th><th>تاريخ الرفع</th><th>إجراءات</th></tr></thead>
+          <table class="clx-table clx-table-grid">
+            <thead><tr><th class="clx-cell-name">العنوان</th><th>السنة</th><th>تاريخ الرفع</th><th>إجراءات</th></tr></thead>
             <tbody>
               ${docs.length === 0 ? '<tr><td colspan="4" style="text-align:center;padding:24px;">لا توجد مستندات في هذا المجلد.</td></tr>' :
                 docs.map((d) => `
                   <tr>
-                    <td><strong>${escapeHtml(d.doc_title)}</strong></td>
+                    <td class="clx-cell-name"><strong>${escapeHtml(d.doc_title)}</strong></td>
                     <td>${escapeHtml(d.doc_year)}</td>
                     <td dir="ltr">${escapeHtml(d.uploaded_at)}</td>
-                    <td style="display:flex;gap:6px;">
+                    <td>
                       <button type="button" class="clx-btn clx-btn-secondary doc-open-btn" data-id="${d.id}">فتح</button>
                       <button type="button" class="clx-btn clx-btn-secondary doc-print-btn" data-id="${d.id}">طباعة</button>
-                      <button type="button" class="clx-btn clx-btn-danger doc-del-btn" data-id="${d.id}">حذف</button>
+                      ${canDelete ? `<button type="button" class="clx-btn clx-btn-danger doc-del-btn" data-id="${d.id}">حذف</button>` : ''}
                     </td>
                   </tr>
                 `).join('')}
@@ -854,14 +973,45 @@
         </div>
       </div>`;
 
-    document.getElementById('back-client-btn').onclick = () => openClientWorkspace(client.id);
-    document.getElementById('upload-docs-btn').onclick = async () => {
-      const r = await callBackend('pick_and_add_documents', { client_id: client.id, folder_id: folderId, doc_title: '', doc_year: '2026' });
-      if (!r.cancelled) {
-        showToast(r.ok ? `تمت إضافة ${r.added} مستند.` : (r.error || 'تعذر الرفع'));
-        void openFolderView(client, allFolders, folderId);
-      }
-    };
+    document.getElementById('back-client-btn').onclick = goBack;
+    const refresh = () => openFolderView(client, folderId);
+    const newSub = document.getElementById('new-sub-btn');
+    if (newSub) {
+      newSub.onclick = () => openNameModal('مجلد فرعي جديد', 'اسم المجلد الفرعي', '', 'إنشاء', async (name) => {
+        const res = await callBackend('add_folder', { client_id: client.id, parent_id: folderId, folder_name: name });
+        if (!res.ok) showToast(res.error || 'تعذر إنشاء المجلد.');
+        void refresh();
+      });
+    }
+    const renameBtn = document.getElementById('rename-folder-btn');
+    if (renameBtn) {
+      renameBtn.onclick = () => openNameModal('تغيير اسم المجلد', 'الاسم الجديد', folder.folder_name, 'حفظ', async (name) => {
+        await callBackend('rename_folder', { folder_id: folderId, folder_name: name });
+        void refresh();
+      });
+    }
+    const delFolder = document.getElementById('delete-folder-btn');
+    if (delFolder) {
+      delFolder.onclick = () => askConfirm('حذف مجلد', `سيتم حذف المجلد «${folder.folder_name}» وكل مجلداته الفرعية الفارغة. هل أنت متأكد؟`, 'حذف', async () => {
+        const res = await callBackend('delete_folder', { folder_id: folderId });
+        if (res && res.ok) { showToast('تم حذف المجلد.'); goBack(); }
+        else showToast((res && res.error) || 'تعذر حذف المجلد.');
+      });
+    }
+    const upBtn = document.getElementById('upload-docs-btn');
+    if (upBtn) {
+      upBtn.onclick = async () => {
+        const r = await callBackend('pick_and_add_documents', { client_id: client.id, folder_id: folderId, doc_title: '', doc_year: String(new Date().getFullYear()) });
+        if (!r.cancelled) {
+          showToast(r.ok ? `تمت إضافة ${r.added} مستند.` : (r.error || 'تعذر الرفع'));
+          void refresh();
+        }
+      };
+    }
+    document.querySelectorAll('.clx-folder-card').forEach((card) => {
+      card.onclick = () => openFolderView(client, Number(card.getAttribute('data-fid')));
+    });
+    bindFolderDelete(refresh);
     document.querySelectorAll('.doc-open-btn').forEach((b) => {
       b.onclick = () => openDocument(Number(b.getAttribute('data-id')));
     });
@@ -871,7 +1021,118 @@
     document.querySelectorAll('.doc-del-btn').forEach((b) => {
       b.onclick = async () => {
         await callBackend('delete_document', { doc_id: Number(b.getAttribute('data-id')) });
-        void openFolderView(client, allFolders, folderId);
+        void refresh();
+      };
+    });
+  }
+
+  const PORTAL_DEFS = [
+    { key: 'tax', label: 'منظومة الضرائب العامة' },
+    { key: 'sab', label: 'منظومة الساب' },
+    { key: 'einvoice', label: 'منظومة الفاتورة الإلكترونية' },
+  ];
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('تم النسخ.');
+      return;
+    } catch (e) { /* fall through */ }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); showToast('تم النسخ.'); } catch (e) { showToast('تعذر النسخ.'); }
+    ta.remove();
+  }
+
+  function portalField(id, label, value, secret, ltr) {
+    return `
+      <div class="clx-field clx-col-span-2">
+        <label for="${id}">${escapeHtml(label)}</label>
+        <div style="display:flex;gap:6px;">
+          <input id="${id}" class="clx-input" ${ltr ? 'dir="ltr"' : ''} type="${secret ? 'password' : 'text'}" autocomplete="off" value="${escapeHtml(value)}" />
+          ${secret ? `<button type="button" class="clx-btn clx-btn-secondary" data-toggle="${id}">إظهار</button>` : ''}
+          <button type="button" class="clx-btn clx-btn-secondary" data-copy="${id}">نسخ</button>
+        </div>
+      </div>`;
+  }
+
+  function openPortalModal(client, def, existing, onSaved) {
+    const e = existing || {};
+    openModal(def.label, `
+      <div class="clx-form-grid">
+        ${portalField('pm-user', 'اسم المستخدم', e.portal_user || '', false, true)}
+        ${portalField('pm-pass', 'كلمة السر', e.portal_password || '', true, true)}
+        ${portalField('pm-mail', 'البريد الإلكتروني', e.gmail_email || '', false, true)}
+        ${portalField('pm-mailpass', 'كلمة سر البريد الإلكتروني', e.gmail_password || '', true, true)}
+      </div>
+      <div class="clx-modal-footer">
+        <button type="button" class="clx-btn clx-btn-primary" id="pm-save">حفظ البيانات</button>
+      </div>
+    `, () => {
+      document.querySelectorAll('[data-toggle]').forEach((b) => {
+        b.onclick = () => {
+          const inp = document.getElementById(b.getAttribute('data-toggle'));
+          const show = inp.type === 'password';
+          inp.type = show ? 'text' : 'password';
+          b.textContent = show ? 'إخفاء' : 'إظهار';
+        };
+      });
+      document.querySelectorAll('[data-copy]').forEach((b) => {
+        b.onclick = () => copyText(document.getElementById(b.getAttribute('data-copy')).value);
+      });
+      document.getElementById('pm-save').onclick = async () => {
+        const res = await callBackend('save_portal', {
+          client_id: client.id,
+          portal_key: def.key,
+          portal_user: document.getElementById('pm-user').value,
+          portal_password: document.getElementById('pm-pass').value,
+          gmail_email: document.getElementById('pm-mail').value,
+          gmail_password: document.getElementById('pm-mailpass').value,
+        });
+        if (res && res.ok) {
+          closeModal();
+          showToast('تم حفظ بيانات المنظومة.');
+          onSaved();
+        } else {
+          showToast((res && res.error) || 'تعذر الحفظ.');
+        }
+      };
+    });
+  }
+
+  async function openPortalsView(client) {
+    const r = await callBackend('list_portals', { client_id: client.id });
+    const saved = {};
+    (r.portals || []).forEach((x) => { saved[x.portal_key] = x; });
+    const main = document.getElementById('workspace-main');
+    main.innerHTML = `
+      <div class="clx-panel">
+        <div class="clx-toolbar">
+          <h2 style="margin:0;">المنظومة الإلكترونية › ${escapeHtml(client.client_name)}</h2>
+          <button type="button" class="clx-btn clx-btn-secondary" id="portals-back">رجوع</button>
+        </div>
+        <div class="clx-folders-grid">
+          ${PORTAL_DEFS.map((d) => {
+            const x = saved[d.key];
+            const filled = x && (x.portal_user || x.portal_password || x.gmail_email || x.gmail_password);
+            return `
+              <div class="clx-folder-card portal-card" data-key="${d.key}">
+                <div class="clx-ico-license" style="width:44px;height:44px;">
+                  <span class="clx-ico" style="width:22px;height:22px;"><svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+                </div>
+                <div style="font-weight:700;">${escapeHtml(d.label)}</div>
+                <span class="clx-badge ${filled ? 'clx-badge-emerald' : 'clx-badge-amber'}" style="align-self:flex-start;">${filled ? 'البيانات محفوظة' : 'لم تُسجَّل بيانات'}</span>
+              </div>`;
+          }).join('')}
+        </div>
+      </div>`;
+    document.getElementById('portals-back').onclick = () => openClientWorkspace(client.id);
+    document.querySelectorAll('.portal-card').forEach((card) => {
+      card.onclick = () => {
+        const def = PORTAL_DEFS.find((d) => d.key === card.getAttribute('data-key'));
+        openPortalModal(client, def, saved[def.key], () => openPortalsView(client));
       };
     });
   }
