@@ -751,3 +751,33 @@ button, input, select, textarea {
 .clx-pick-row span:nth-of-type(1) {
   flex: 1;
 }
+
+/* ==================== CLIENT INFO CARDS ==================== */
+.clx-info-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.clx-info-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 14px;
+  background: var(--clx-surface-alt);
+  border: 1px solid var(--clx-border);
+  border-radius: 10px;
+}
+
+.clx-info-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--clx-ink-muted);
+}
+
+.clx-info-value {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--clx-ink);
+  word-break: break-word;
+}
