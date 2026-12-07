@@ -140,6 +140,7 @@ public:
   // Audit & Backup & Excel/CSV
   JsonValue list_audit_log(const std::string& filter_user, const std::string& filter_query);
   JsonValue create_backup(const std::string& dest_file, const std::string& actor_username);
+  JsonValue restore_backup(const std::string& backup_file, const std::string& actor_username);
   JsonValue save_backup_config(bool enabled, int interval_days, const std::string& folder, const std::string& actor_username);
   JsonValue run_auto_backup_if_due(bool force, const std::string& actor_username);
   JsonValue import_clients_sheet(const std::string& file_path, const std::string& actor_username);

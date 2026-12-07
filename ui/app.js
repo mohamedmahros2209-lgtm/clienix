@@ -407,11 +407,21 @@
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-radius:12px;background:var(--clx-surface-alt);border:1px solid var(--clx-border);">
           <div>
-            <div style="font-weight:700;">نسخة احتياطية يدوية فورية</div>
-            <div style="font-size:12px;color:var(--clx-ink-muted);">حفظ ملف JSON شامل للعملاء والمستخدمين والمواعيد في مسار تختاره الآن</div>
+            <div style="font-weight:700;">نسخة احتياطية كاملة يدوية (.zip)</div>
+            <div style="font-size:12px;color:var(--clx-ink-muted);">حزمة ZIP شاملة تضم قاعدة البيانات بالكامل مع جميع الملفات والمستندات الممسوحة (السكان)</div>
           </div>
-          <button type="button" class="clx-btn clx-btn-secondary" id="bk-manual-btn">حفظ نسخة يدوية</button>
+          <button type="button" class="clx-btn clx-btn-secondary" id="bk-manual-btn">حفظ نسخة كاملة (.zip)</button>
         </div>
+
+        ${state.user?.role === 'admin' ? `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-radius:12px;background:var(--clx-surface-alt);border:1px solid var(--clx-border);">
+            <div>
+              <div style="font-weight:700;">استعادة نسخة احتياطية كاملة</div>
+              <div style="font-size:12px;color:var(--clx-ink-muted);">استرجاع حزمة ZIP (أو JSON) لإعادة العملاء والمستخدمين والمجلدات وكافة الملفات الممسوحة دون أي نقص</div>
+            </div>
+            <button type="button" class="clx-btn clx-btn-danger" id="bk-restore-btn">استعادة نسخة (.zip)</button>
+          </div>
+        ` : ''}
       </div>
       <div id="bk-msg" style="margin-top:10px;font-size:13px;font-weight:600;"></div>
     `, () => {
@@ -456,9 +466,10 @@
         const msg = document.getElementById('bk-msg');
         if (r.ok) {
           if (r.runtime) state.runtime = r.runtime;
+          const bundled = Number(r.files_bundled || 0);
           msg.style.color = 'var(--clx-emerald)';
-          msg.textContent = `تم إنشاء النسخة التلقائية بنجاح: ${r.file || ''}`;
-          showToast('تم إنشاء النسخة الاحتياطية التلقائية.');
+          msg.textContent = `تم إنشاء النسخة الكاملة (.zip) وتضمين ${bundled} ملف ممسوح: ${r.file || ''}`;
+          showToast(`تم إنشاء النسخة الاحتياطية الكاملة (.zip) — ${bundled} ملف.`);
         } else {
           msg.style.color = 'var(--clx-rose)';
           msg.textContent = r.error || 'تعذر تنفيذ النسخ الاحتياطي.';
@@ -466,9 +477,49 @@
       };
 
       document.getElementById('bk-manual-btn').onclick = async () => {
+        const btn = document.getElementById('bk-manual-btn');
+        btn.disabled = true;
+        btn.textContent = 'جاري الضغط والحفظ...';
         const res = await callBackend('create_backup', {});
-        if (!res.cancelled) showToast(res.ok ? 'تم حفظ النسخة الاحتياطية.' : (res.error || 'تعذر الحفظ'));
+        btn.disabled = false;
+        btn.textContent = 'حفظ نسخة كاملة (.zip)';
+        if (!res.cancelled) {
+          const msg = document.getElementById('bk-msg');
+          if (res.ok) {
+            const bundled = Number(res.files_bundled || 0);
+            msg.style.color = 'var(--clx-emerald)';
+            msg.textContent = `تم حفظ الحزمة الكاملة (.zip) بنجاح وتضمين ${bundled} ملف ممسوح.`;
+            showToast(`تم حفظ النسخة الكاملة (.zip) — ${bundled} ملف ممسوح.`);
+          } else {
+            msg.style.color = 'var(--clx-rose)';
+            msg.textContent = res.error || 'تعذر الحفظ.';
+            showToast(res.error || 'تعذر الحفظ');
+          }
+        }
       };
+
+      const restoreBtn = document.getElementById('bk-restore-btn');
+      if (restoreBtn) {
+        restoreBtn.onclick = () => {
+          askConfirm(
+            'استعادة نسخة احتياطية كاملة',
+            'سيتم استبدال البيانات الحالية بمحتوى حزمة النسخة الاحتياطية واسترجاع كافة الملفات والمستندات الممسوحة. هل تريد المتابعة؟',
+            'اختيار الملف والاستعادة',
+            async () => {
+              const res = await callBackend('restore_backup', {});
+              if (!res || res.cancelled) return;
+              if (res.ok) {
+                closeModal();
+                showToast(`تمت الاستعادة: ${res.restored_clients || 0} عميل و ${res.restored_files || 0} ملف.`);
+                state.nav = 'clients';
+                void renderWorkspace();
+              } else {
+                showToast(res.error || 'تعذرت استعادة النسخة الاحتياطية.');
+              }
+            }
+          );
+        };
+      }
     });
   }
 
@@ -529,11 +580,22 @@
   }
 
   function openSettingsModal() {
+    const isAdmin = state.user?.role === 'admin';
     openModal('الإعدادات', `
       <div class="clx-settings-stack">
+        ${isAdmin ? `
+          <div class="clx-settings-card">
+            <div class="clx-settings-card-title">الشبكة و PostgreSQL</div>
+            <div class="clx-settings-card-desc">إعداد الاتصال بقاعدة البيانات المشتركة PostgreSQL 17 / 18 أو SQLite وتحديد مجلد حفظ المرفقات المشترك (Archive).</div>
+            <div>
+              <button type="button" class="clx-btn clx-btn-secondary" id="set-network-btn">إعداد الشبكة و PostgreSQL</button>
+            </div>
+          </div>
+        ` : ''}
+
         <div class="clx-settings-card">
-          <div class="clx-settings-card-title">النسخ الاحتياطي التلقائي واليدوي</div>
-          <div class="clx-settings-card-desc">ضبط جدول النسخ الاحتياطي التلقائي واختيار مجلد الحفظ أو أخذ نسخة احتياطية فورية.</div>
+          <div class="clx-settings-card-title">النسخ الاحتياطي الكامل (.zip) والاستعادة</div>
+          <div class="clx-settings-card-desc">ضبط النسخ الاحتياطي التلقائي أو أخذ/استعادة حزمة ZIP كاملة تضم قاعدة البيانات وكافة الملفات الممسوحة.</div>
           <div>
             <button type="button" class="clx-btn clx-btn-primary" id="set-backup-btn">إدارة النسخ الاحتياطي</button>
           </div>
@@ -558,6 +620,13 @@
         </div>
       </div>
     `, () => {
+      const netBtn = document.getElementById('set-network-btn');
+      if (netBtn) {
+        netBtn.onclick = () => {
+          closeModal();
+          openNetworkDialog();
+        };
+      }
       document.getElementById('set-backup-btn').onclick = () => {
         closeModal();
         openBackupModal();
@@ -2264,7 +2333,6 @@
   document.getElementById('login-theme-toggle').onclick = () => applyTheme(state.theme === 'dark' ? 'light' : 'dark', true);
   document.getElementById('app-theme-toggle').onclick = () => applyTheme(state.theme === 'dark' ? 'light' : 'dark', true);
   document.getElementById('open-network-login-btn').onclick = openNetworkDialog;
-  document.getElementById('open-network-app-btn').onclick = openNetworkDialog;
   document.getElementById('nav-import-clients-btn').onclick = openImportClientsModal;
   document.getElementById('nav-settings-btn').onclick = openSettingsModal;
 
@@ -2297,7 +2365,6 @@
     document.getElementById('nav-trash-btn').classList.toggle('hidden', !isAdmin);
     document.getElementById('nav-users-btn').classList.toggle('hidden', !isAdmin);
     document.getElementById('nav-audit-btn').classList.toggle('hidden', !isAdmin);
-    document.getElementById('open-network-app-btn').classList.toggle('hidden', !isAdmin);
     const roleFallback = state.user.role === 'admin' ? 'المدير العام' : (state.user.role === 'manager' ? 'مدير' : 'مستخدم');
     document.getElementById('active-user-pill').textContent = `${state.user.username} · ${state.user.role_label || roleFallback}`;
     document.getElementById('login-view').classList.add('hidden');

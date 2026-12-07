@@ -13,6 +13,8 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <unordered_map>
+#include <unordered_set>
 
 #ifdef CLIENIX_HAS_SQLITE
 #include <sqlite3.h>
@@ -1978,19 +1980,417 @@ JsonValue DbEngine::list_audit_log(const std::string& filter_user, const std::st
   return res;
 }
 
-JsonValue DbEngine::create_backup(const std::string& dest_file, const std::string& actor_username) {
-  JsonValue dump = JsonValue::object();
-  dump["exported_at"] = now_iso();
-  dump["version"] = CLIENIX_APP_VERSION;
-  dump["clients"] = list_clients(false, "admin").get("clients");
-  dump["archived_clients"] = list_clients(true, "admin").get("clients");
-  dump["users"] = list_users().get("users");
-  dump["reminders"] = list_upcoming_reminders("admin").get("reminders");
-  if (!write_text_file_atomic(dest_file, dump.dump(2))) {
-    return make_error("تعذر حفظ النسخة الاحتياطية.");
+namespace {
+DbParam json_to_db_param(const JsonValue& v) {
+  if (v.is_null()) return DbParam::null();
+  if (v.is_bool()) return DbParam::from_int(v.as_bool() ? 1 : 0);
+  if (v.is_int()) return DbParam::from_int(v.as_int());
+  if (v.is_double()) return DbParam::from_double(v.as_double());
+  return DbParam::from_text(v.as_string());
+}
+
+bool is_safe_sql_ident(const std::string& s) {
+  if (s.empty()) return false;
+  for (char c : s) {
+    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') return false;
   }
-  log_action(actor_username, "نسخ احتياطي", dest_file);
-  return make_ok();
+  return true;
+}
+
+std::string normalize_slashes(std::string s) {
+  for (char& c : s) {
+    if (c == '\\') c = '/';
+  }
+  return s;
+}
+} // namespace
+
+JsonValue DbEngine::create_backup(const std::string& dest_file, const std::string& actor_username) {
+  auto dump_table = [&](const std::string& sql) {
+    auto rows = query_rows(sql);
+    JsonValue arr = JsonValue::array();
+    for (auto& r : rows) arr.as_array_mut().push_back(JsonValue(r));
+    return arr;
+  };
+
+  JsonValue tables = JsonValue::object();
+  tables["users"] = dump_table("SELECT * FROM users ORDER BY id ASC");
+  tables["clients"] = dump_table("SELECT * FROM clients ORDER BY id ASC");
+  tables["client_files"] = dump_table("SELECT * FROM client_files ORDER BY id ASC");
+  tables["folders"] = dump_table("SELECT * FROM folders ORDER BY COALESCE(parent_id, 0) ASC, id ASC");
+  tables["documents"] = dump_table("SELECT * FROM documents ORDER BY id ASC");
+  tables["document_text_index"] = dump_table("SELECT * FROM document_text_index ORDER BY doc_id ASC");
+  tables["client_portals"] = dump_table("SELECT * FROM client_portals ORDER BY id ASC");
+  tables["reminders"] = dump_table("SELECT * FROM reminders ORDER BY id ASC");
+  tables["user_clients"] = dump_table("SELECT * FROM user_clients ORDER BY user_id ASC, client_id ASC");
+  tables["custom_client_fields"] = dump_table("SELECT * FROM custom_client_fields ORDER BY id ASC");
+  tables["client_custom_values"] = dump_table("SELECT * FROM client_custom_values ORDER BY client_id ASC, field_key ASC");
+  tables["audit_log"] = dump_table("SELECT * FROM audit_log ORDER BY id ASC");
+
+  JsonValue db_dump = JsonValue::object();
+  db_dump["format"] = "clienix_full_backup_v2";
+  db_dump["exported_at"] = now_iso();
+  db_dump["version"] = CLIENIX_APP_VERSION;
+  db_dump["backend"] = backend_;
+  db_dump["tables"] = tables;
+
+  // Support explicit .json output if requested directly
+  if (to_lower_ascii(p8(u8p(dest_file).extension())) == ".json") {
+    if (!write_text_file_atomic(dest_file, db_dump.dump(2))) {
+      return make_error("تعذر حفظ النسخة الاحتياطية.");
+    }
+    log_action(actor_username, "نسخ احتياطي (JSON)", dest_file);
+    return make_ok();
+  }
+
+  std::vector<xlsx_compat::ZipStreamSource> file_sources;
+  std::unordered_set<std::string> seen_zip_entries;
+  JsonValue doc_files_map = JsonValue::object();
+  int64_t files_bundled = 0;
+  int64_t files_missing = 0;
+
+  std::error_code ec;
+  fs::path arch_root = fs::weakly_canonical(u8p(archive_dir_), ec);
+  if (ec || arch_root.empty()) { ec.clear(); arch_root = u8p(archive_dir_); }
+  fs::path data_root = fs::weakly_canonical(u8p(data_dir_), ec);
+  if (ec || data_root.empty()) { ec.clear(); data_root = u8p(data_dir_); }
+
+  const auto& docs_arr = tables.get("documents").as_array();
+  for (const auto& d : docs_arr) {
+    int64_t did = d.get("id").as_int(0);
+    std::string raw_fp = d.get("file_path").as_string();
+    fs::path abs_p;
+    if (!raw_fp.empty()) {
+      fs::path fp = u8p(raw_fp);
+      if (fp.is_absolute() && fs::exists(fp, ec)) abs_p = fp;
+      else if (fs::exists(u8p(data_dir_) / fp, ec)) abs_p = u8p(data_dir_) / fp;
+      else if (fs::exists(u8p(archive_dir_) / fp, ec)) abs_p = u8p(archive_dir_) / fp;
+    }
+
+    if (abs_p.empty() || !fs::exists(abs_p, ec) || !fs::is_regular_file(abs_p, ec)) {
+      ++files_missing;
+      continue;
+    }
+
+    fs::path canon_file = fs::weakly_canonical(abs_p, ec);
+    if (ec || canon_file.empty()) { ec.clear(); canon_file = abs_p; }
+
+    std::string candidate_entry;
+    fs::path rel_arch = fs::relative(canon_file, arch_root, ec);
+    std::string rel_arch_str = ec ? "" : normalize_slashes(p8(rel_arch));
+    if (!ec && !rel_arch_str.empty() && rel_arch_str.rfind("..", 0) != 0 && rel_arch_str != ".") {
+      candidate_entry = "Archive/" + rel_arch_str;
+    } else {
+      ec.clear();
+      fs::path rel_data = fs::relative(canon_file, data_root, ec);
+      std::string rel_data_str = ec ? "" : normalize_slashes(p8(rel_data));
+      if (!ec && !rel_data_str.empty() && rel_data_str.rfind("..", 0) != 0 && rel_data_str != ".") {
+        if (to_lower_ascii(rel_data_str.substr(0, std::min<size_t>(8, rel_data_str.size()))) == "archive/") {
+          candidate_entry = "Archive/" + rel_data_str.substr(8);
+        } else {
+          candidate_entry = "Archive/_data/" + rel_data_str;
+        }
+      } else {
+        candidate_entry = "Archive/_external/" + std::to_string(did) + "_" + sql_compat::safe_fs_name(p8(abs_p.filename()));
+      }
+    }
+
+    std::string clean_entry;
+    if (!xlsx_compat::sanitize_zip_rel_path(candidate_entry, clean_entry)) {
+      clean_entry = "Archive/_external/" + std::to_string(did) + "_" + sql_compat::safe_fs_name(p8(abs_p.filename()));
+    }
+    doc_files_map[std::to_string(did)] = clean_entry;
+    if (seen_zip_entries.insert(clean_entry).second) {
+      xlsx_compat::ZipStreamSource src;
+      src.entry_name = clean_entry;
+      src.is_file = true;
+      src.disk_path = abs_p;
+      file_sources.push_back(std::move(src));
+      ++files_bundled;
+    }
+  }
+
+  // Also include any files inside Archive/ that may not be referenced in documents rows
+  if (fs::exists(u8p(archive_dir_), ec)) {
+    for (fs::recursive_directory_iterator it(u8p(archive_dir_), fs::directory_options::skip_permission_denied, ec), end;
+         it != end && !ec; it.increment(ec)) {
+      if (!it->is_regular_file(ec)) continue;
+      fs::path rel = fs::relative(it->path(), u8p(archive_dir_), ec);
+      if (ec) { ec.clear(); continue; }
+      std::string rel_str = normalize_slashes(p8(rel));
+      if (rel_str.empty() || rel_str.rfind("..", 0) == 0) continue;
+      std::string clean_entry;
+      if (!xlsx_compat::sanitize_zip_rel_path("Archive/" + rel_str, clean_entry)) continue;
+      if (seen_zip_entries.insert(clean_entry).second) {
+        xlsx_compat::ZipStreamSource src;
+        src.entry_name = clean_entry;
+        src.is_file = true;
+        src.disk_path = it->path();
+        file_sources.push_back(std::move(src));
+        ++files_bundled;
+      }
+    }
+  }
+
+  JsonValue manifest = JsonValue::object();
+  manifest["format"] = "clienix_full_backup_v2";
+  manifest["version"] = CLIENIX_APP_VERSION;
+  manifest["backend"] = backend_;
+  manifest["exported_at"] = db_dump.get("exported_at").as_string();
+  manifest["files_bundled"] = files_bundled;
+  manifest["files_missing"] = files_missing;
+  manifest["doc_files"] = doc_files_map;
+
+  std::vector<xlsx_compat::ZipStreamSource> all_entries;
+  all_entries.reserve(file_sources.size() + 2);
+  {
+    xlsx_compat::ZipStreamSource m_src;
+    m_src.entry_name = "manifest.json";
+    m_src.is_file = false;
+    m_src.memory_bytes = manifest.dump(2);
+    all_entries.push_back(std::move(m_src));
+
+    xlsx_compat::ZipStreamSource d_src;
+    d_src.entry_name = "database.json";
+    d_src.is_file = false;
+    d_src.memory_bytes = db_dump.dump(2);
+    all_entries.push_back(std::move(d_src));
+  }
+  for (auto& fs_item : file_sources) {
+    all_entries.push_back(std::move(fs_item));
+  }
+
+  std::string zip_err;
+  if (!xlsx_compat::write_store_zip_to_file(u8p(dest_file), all_entries, zip_err)) {
+    return make_error(zip_err.empty() ? "تعذر حفظ حزمة النسخة الاحتياطية (.zip)." : zip_err);
+  }
+
+  log_action(actor_username, "نسخ احتياطي كامل (ZIP)",
+             dest_file + " (ملفات: " + std::to_string(files_bundled) + ")");
+  JsonValue res = make_ok();
+  res["file"] = dest_file;
+  res["files_bundled"] = files_bundled;
+  res["files_missing"] = files_missing;
+  return res;
+}
+
+JsonValue DbEngine::restore_backup(const std::string& backup_file, const std::string& actor_username) {
+  if (!is_admin_user(actor_username)) {
+    return make_error("استعادة النسخ الاحتياطية متاحة للمدير العام فقط.");
+  }
+  std::error_code ec;
+  fs::path src_path = u8p(backup_file);
+  if (!fs::exists(src_path, ec) || !fs::is_regular_file(src_path, ec)) {
+    return make_error("ملف النسخة الاحتياطية غير موجود.");
+  }
+
+  std::string ext = to_lower_ascii(p8(src_path.extension()));
+  JsonValue db_json;
+  JsonValue manifest_json = JsonValue::object();
+  std::vector<xlsx_compat::ZipEntryInfo> zip_entries;
+  int64_t restored_files = 0;
+
+  if (ext == ".json") {
+    std::string raw = read_text_file(src_path);
+    bool ok = false;
+    db_json = JsonValue::parse(raw, &ok);
+    if (!ok || !db_json.is_object()) {
+      return make_error("ملف النسخة الاحتياطية JSON غير صالح.");
+    }
+  } else {
+    std::string zerr;
+    if (!xlsx_compat::list_zip_file_entries(src_path, zip_entries, zerr)) {
+      return make_error(zerr.empty() ? "تعذر قراءة حزمة النسخة الاحتياطية (.zip)." : zerr);
+    }
+    const xlsx_compat::ZipEntryInfo* db_entry = nullptr;
+    const xlsx_compat::ZipEntryInfo* mf_entry = nullptr;
+    for (const auto& ze : zip_entries) {
+      if (ze.name == "database.json") db_entry = &ze;
+      else if (ze.name == "manifest.json") mf_entry = &ze;
+    }
+    if (!db_entry) {
+      return make_error("حزمة النسخة الاحتياطية لا تحتوي على ملف database.json.");
+    }
+    std::string db_str;
+    if (!xlsx_compat::extract_zip_entry_to_memory(src_path, *db_entry, db_str, zerr)) {
+      return make_error(zerr.empty() ? "تعذر فك ملف البيانات من الحزمة." : zerr);
+    }
+    bool ok = false;
+    db_json = JsonValue::parse(db_str, &ok);
+    if (!ok || !db_json.is_object()) {
+      return make_error("محتوى database.json داخل الحزمة تالف أو غير صالح.");
+    }
+    if (mf_entry) {
+      std::string mf_str;
+      if (xlsx_compat::extract_zip_entry_to_memory(src_path, *mf_entry, mf_str, zerr)) {
+        bool mok = false;
+        JsonValue parsed_mf = JsonValue::parse(mf_str, &mok);
+        if (mok && parsed_mf.is_object()) manifest_json = parsed_mf;
+      }
+    }
+
+    fs::create_directories(u8p(archive_dir_), ec);
+    for (const auto& ze : zip_entries) {
+      std::string lc = to_lower_ascii(ze.name);
+      std::string sub_rel;
+      if (lc.rfind("archive/", 0) == 0) sub_rel = ze.name.substr(8);
+      else if (lc.rfind("files/", 0) == 0) sub_rel = ze.name.substr(6);
+      else continue;
+
+      std::string clean_sub;
+      if (!xlsx_compat::sanitize_zip_rel_path(sub_rel, clean_sub)) continue;
+      fs::path target_file = u8p(archive_dir_) / u8p(clean_sub);
+      if (!xlsx_compat::extract_zip_entry_to_file(src_path, ze, target_file, zerr)) {
+        return make_error(zerr.empty() ? ("تعذر استعادة الملف: " + clean_sub) : zerr);
+      }
+      ++restored_files;
+    }
+  }
+
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  JsonValue tables = db_json.get("tables");
+
+  // Legacy v1 JSON backup support (clients / archived_clients / users / reminders)
+  if (!tables.is_object()) {
+    int64_t restored_clients = 0;
+    auto import_legacy_client_arr = [&](const JsonValue& arr, int archived_flag) {
+      for (const auto& c : arr.as_array()) {
+        std::string cname = trim_str(c.get("client_name").as_string());
+        std::string fnum = sql_compat::normalize_digits(trim_str(c.get("file_number").as_string()));
+        std::string fsub = sql_compat::normalize_digits(trim_str(c.get("file_sub").as_string()));
+        std::string tax = sql_compat::normalize_digits(trim_str(c.get("tax_number").as_string()));
+        std::string comm = sql_compat::normalize_digits(trim_str(c.get("commercial_register").as_string()));
+        if (cname.empty() || fnum.empty()) continue;
+        if (exec_sql(
+              "INSERT OR IGNORE INTO clients (client_name, file_number, file_sub, tax_number, commercial_register, activity, phone, contact_person, address, notes, archived) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              {DbParam::from_text(cname), DbParam::from_text(fnum), DbParam::from_text(fsub),
+               DbParam::from_text(tax), DbParam::from_text(comm),
+               DbParam::from_text(c.get("activity").as_string()), DbParam::from_text(c.get("phone").as_string()),
+               DbParam::from_text(c.get("contact_person").as_string()), DbParam::from_text(c.get("address").as_string()),
+               DbParam::from_text(c.get("notes").as_string()), DbParam::from_int(archived_flag)})) {
+          ++restored_clients;
+        }
+      }
+    };
+    import_legacy_client_arr(db_json.get("clients"), 0);
+    import_legacy_client_arr(db_json.get("archived_clients"), 1);
+    bump_sync();
+    log_action(actor_username, "استعادة نسخة احتياطية (JSON قديم)", backup_file);
+    JsonValue res = make_ok();
+    res["restored_clients"] = restored_clients;
+    res["restored_docs"] = static_cast<int64_t>(0);
+    res["restored_files"] = restored_files;
+    return res;
+  }
+
+  // Full v2 ZIP backup restoration
+  if (!is_pg()) {
+    exec_sql("PRAGMA foreign_keys = OFF");
+  }
+
+  const std::vector<std::string> delete_order = {
+    "document_text_index", "documents", "folders", "client_files",
+    "client_portals", "reminders", "user_clients",
+    "client_custom_values", "custom_client_fields", "audit_log", "clients"
+  };
+  for (const auto& tbl : delete_order) {
+    exec_sql("DELETE FROM " + tbl);
+  }
+
+  const JsonValue& doc_files_map = manifest_json.get("doc_files");
+  bool restore_users = !tables.get("users").as_array().empty();
+  if (restore_users) {
+    exec_sql("DELETE FROM user_presence");
+    exec_sql("DELETE FROM users");
+  }
+
+  const std::vector<std::string> insert_order = {
+    "users", "clients", "client_files", "folders", "documents",
+    "document_text_index", "client_portals", "reminders", "user_clients",
+    "custom_client_fields", "client_custom_values", "audit_log"
+  };
+
+  int64_t restored_clients = 0;
+  int64_t restored_docs = 0;
+
+  for (const auto& tbl : insert_order) {
+    if (tbl == "users" && !restore_users) continue;
+    const auto& rows = tables.get(tbl).as_array();
+    for (const auto& row_val : rows) {
+      if (!row_val.is_object()) continue;
+      std::string col_names, placeholders;
+      std::vector<DbParam> params;
+      int64_t doc_id_for_row = row_val.get("id").as_int(0);
+
+      for (const auto& [col, val] : row_val.as_object()) {
+        if (!is_safe_sql_ident(col)) continue;
+        if (!col_names.empty()) {
+          col_names += ", ";
+          placeholders += ", ";
+        }
+        col_names += col;
+        placeholders += "?";
+
+        if (tbl == "folders" && col == "parent_id" && val.is_number() && val.as_int(0) <= 0) {
+          params.push_back(DbParam::null());
+        } else if (tbl == "documents" && col == "folder_id" && val.is_number() && val.as_int(0) <= 0) {
+          params.push_back(DbParam::null());
+        } else if (tbl == "documents" && col == "file_path") {
+          std::string mapped_zip = doc_files_map.get(std::to_string(doc_id_for_row)).as_string();
+          if (!mapped_zip.empty()) {
+            std::string lc = to_lower_ascii(mapped_zip);
+            std::string sub_rel = (lc.rfind("archive/", 0) == 0) ? mapped_zip.substr(8) : mapped_zip;
+            std::string clean_sub;
+            if (xlsx_compat::sanitize_zip_rel_path(sub_rel, clean_sub)) {
+              fs::path restored_abs = u8p(archive_dir_) / u8p(clean_sub);
+              std::string stored_rel = p8(fs::relative(restored_abs, u8p(data_dir_), ec));
+              if (ec || stored_rel.empty() || stored_rel.rfind("..", 0) == 0) {
+                ec.clear();
+                stored_rel = p8(restored_abs);
+              }
+              params.push_back(DbParam::from_text(stored_rel));
+            } else {
+              params.push_back(json_to_db_param(val));
+            }
+          } else {
+            params.push_back(json_to_db_param(val));
+          }
+        } else {
+          params.push_back(json_to_db_param(val));
+        }
+      }
+
+      if (col_names.empty()) continue;
+      std::string sql = "INSERT INTO " + tbl + " (" + col_names + ") VALUES (" + placeholders + ")";
+      if (exec_sql(sql, params)) {
+        if (tbl == "clients") ++restored_clients;
+        else if (tbl == "documents") ++restored_docs;
+      }
+    }
+
+    if (is_pg() && tbl != "document_text_index" && tbl != "user_clients" && tbl != "client_custom_values") {
+      exec_sql("SELECT setval(pg_get_serial_sequence('" + tbl + "', 'id'), COALESCE((SELECT MAX(id) FROM " + tbl + "), 1), true)");
+    }
+  }
+
+  if (!is_pg()) {
+    exec_sql("PRAGMA foreign_keys = ON");
+  }
+
+  std::string post_err;
+  ensure_schema(post_err);
+  bump_sync();
+  log_action(actor_username, "استعادة نسخة احتياطية كاملة (ZIP)",
+             backup_file + " (عملاء: " + std::to_string(restored_clients) +
+             "، مستندات: " + std::to_string(restored_docs) +
+             "، ملفات: " + std::to_string(restored_files) + ")");
+
+  JsonValue res = make_ok();
+  res["restored_clients"] = restored_clients;
+  res["restored_docs"] = restored_docs;
+  res["restored_files"] = restored_files;
+  return res;
 }
 
 JsonValue DbEngine::save_backup_config(bool enabled, int interval_days, const std::string& folder, const std::string& actor_username) {
@@ -2044,23 +2444,19 @@ JsonValue DbEngine::run_auto_backup_if_due(bool force, const std::string& actor_
     return make_error("تعذر إنشاء أو فتح مجلد النسخ الاحتياطي: " + auto_backup_cfg_.folder);
   }
 
-  fs::path json_dest = dir / u8p("clienix_auto_backup_" + ts_tag + ".json");
-  JsonValue br = create_backup(p8(json_dest), actor_username.empty() ? "system" : actor_username);
+  fs::path zip_dest = dir / u8p("clienix_auto_backup_" + ts_tag + ".zip");
+  JsonValue br = create_backup(p8(zip_dest), actor_username.empty() ? "system" : actor_username);
   if (!br.get("ok").as_bool(false)) return br;
-
-  if (!is_pg() && fs::exists(u8p(db_path_), ec)) {
-    fs::path db_dest = dir / u8p("clienix_db_" + ts_tag + ".db");
-    fs::copy_file(u8p(db_path_), db_dest, fs::copy_options::overwrite_existing, ec);
-  }
 
   auto_backup_cfg_.last_backup_ts = now_ts;
   auto_backup_cfg_.last_backup_at = now_iso();
-  auto_backup_cfg_.last_backup_file = p8(json_dest);
+  auto_backup_cfg_.last_backup_file = p8(zip_dest);
   save_office_config();
 
   JsonValue res = make_ok();
   res["ran"] = true;
   res["file"] = auto_backup_cfg_.last_backup_file;
+  res["files_bundled"] = br.get("files_bundled").as_int(0);
   res["runtime"] = get_runtime_info();
   return res;
 }

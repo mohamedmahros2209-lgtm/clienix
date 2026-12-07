@@ -5,6 +5,8 @@
 #include <cctype>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -24,15 +26,19 @@ inline std::string lower_ascii(std::string s) {
   return s;
 }
 
-inline uint32_t crc32_bytes(const uint8_t* data, size_t len) {
-  uint32_t crc = 0xFFFFFFFFu;
+inline uint32_t crc32_update(uint32_t running_crc, const uint8_t* data, size_t len) {
+  uint32_t crc = running_crc;
   for (size_t i = 0; i < len; ++i) {
     crc ^= data[i];
     for (int b = 0; b < 8; ++b) {
       crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
     }
   }
-  return ~crc;
+  return crc;
+}
+
+inline uint32_t crc32_bytes(const uint8_t* data, size_t len) {
+  return ~crc32_update(0xFFFFFFFFu, data, len);
 }
 
 inline uint16_t read_u16_le(const uint8_t* p) {
@@ -1040,6 +1046,456 @@ inline ImportedClientRow map_client_row(const std::vector<std::string>& cols, co
     }
   }
   return r;
+}
+
+// ==================== STREAMING FULL-ARCHIVE ZIP BACKUP & RESTORE ====================
+
+inline bool sanitize_zip_rel_path(const std::string& raw, std::string& clean_out) {
+  clean_out.clear();
+  std::string s;
+  s.reserve(raw.size());
+  for (char c : raw) {
+    if (c == '\0') return false;
+    s.push_back(c == '\\' ? '/' : c);
+  }
+  if (s.find(':') != std::string::npos) return false;
+
+  std::vector<std::string> parts;
+  size_t i = 0;
+  while (i < s.size()) {
+    while (i < s.size() && s[i] == '/') ++i;
+    if (i >= s.size()) break;
+    size_t j = s.find('/', i);
+    std::string seg = (j == std::string::npos) ? s.substr(i) : s.substr(i, j - i);
+    i = (j == std::string::npos) ? s.size() : (j + 1);
+    if (seg.empty() || seg == ".") continue;
+    if (seg == "..") return false;
+    parts.push_back(std::move(seg));
+  }
+  if (parts.empty()) return false;
+  for (size_t k = 0; k < parts.size(); ++k) {
+    if (k > 0) clean_out.push_back('/');
+    clean_out += parts[k];
+  }
+  return true;
+}
+
+struct ZipStreamSource {
+  std::string entry_name;
+  bool is_file = false;
+  std::filesystem::path disk_path;
+  std::string memory_bytes;
+};
+
+inline bool write_store_zip_to_file(const std::filesystem::path& dest_zip,
+                                    const std::vector<ZipStreamSource>& entries,
+                                    std::string& err_out) {
+  namespace fs = std::filesystem;
+  err_out.clear();
+  if (entries.size() > 65535u) {
+    err_out = "عدد الملفات يتجاوز الحد الأقصى لحزمة ZIP الواحدة (65535).";
+    return false;
+  }
+
+  std::error_code ec;
+  if (dest_zip.has_parent_path()) {
+    fs::create_directories(dest_zip.parent_path(), ec);
+  }
+  fs::path tmp_zip = dest_zip;
+  tmp_zip += ".tmp";
+
+  {
+    std::ofstream out(tmp_zip, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+      err_out = "تعذر فتح ملف النسخة الاحتياطية للكتابة.";
+      return false;
+    }
+
+    struct CdRec {
+      std::string name;
+      uint32_t crc;
+      uint32_t size;
+      uint32_t offset;
+    };
+    std::vector<CdRec> cds;
+    cds.reserve(entries.size());
+    std::vector<uint8_t> buf(65536);
+
+    for (const auto& src : entries) {
+      std::string clean_name;
+      if (!sanitize_zip_rel_path(src.entry_name, clean_name) || clean_name.size() > 65535u) continue;
+
+      std::streampos pos_now = out.tellp();
+      if (pos_now < 0 || static_cast<uint64_t>(pos_now) > 0xFFFFFF00ULL) {
+        out.close();
+        fs::remove(tmp_zip, ec);
+        err_out = "حجم النسخة الاحتياطية يتجاوز الحد القياسي لحزمة ZIP (4 جيجابايت).";
+        return false;
+      }
+      uint32_t local_off = static_cast<uint32_t>(pos_now);
+
+      std::vector<uint8_t> lh;
+      lh.reserve(30 + clean_name.size());
+      write_u32_le(lh, 0x04034B50u);
+      write_u16_le(lh, 20);
+      write_u16_le(lh, 0x0800u); // UTF-8 filename flag
+      write_u16_le(lh, 0);       // Method 0: STORE
+      write_u16_le(lh, 0);
+      write_u16_le(lh, 0);
+      write_u32_le(lh, 0);       // CRC placeholder
+      write_u32_le(lh, 0);       // CompSize placeholder
+      write_u32_le(lh, 0);       // UncompSize placeholder
+      write_u16_le(lh, static_cast<uint16_t>(clean_name.size()));
+      write_u16_le(lh, 0);
+      out.write(reinterpret_cast<const char*>(lh.data()), static_cast<std::streamsize>(lh.size()));
+      out.write(clean_name.data(), static_cast<std::streamsize>(clean_name.size()));
+
+      uint32_t running_crc = 0xFFFFFFFFu;
+      uint64_t entry_sz = 0;
+
+      if (src.is_file) {
+        std::ifstream fin(src.disk_path, std::ios::binary);
+        if (!fin.is_open()) {
+          out.close();
+          fs::remove(tmp_zip, ec);
+          err_out = "تعذر قراءة أحد الملفات الممسوحة أثناء الضغط.";
+          return false;
+        }
+        while (fin) {
+          fin.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+          std::streamsize got = fin.gcount();
+          if (got <= 0) break;
+          entry_sz += static_cast<uint64_t>(got);
+          if (entry_sz > 0xFFFFFFFFULL) {
+            out.close();
+            fs::remove(tmp_zip, ec);
+            err_out = "أحد الملفات يتجاوز 4 جيجابايت.";
+            return false;
+          }
+          running_crc = crc32_update(running_crc, buf.data(), static_cast<size_t>(got));
+          out.write(reinterpret_cast<const char*>(buf.data()), got);
+          if (!out) break;
+        }
+      } else {
+        entry_sz = static_cast<uint64_t>(src.memory_bytes.size());
+        running_crc = crc32_update(
+          running_crc,
+          reinterpret_cast<const uint8_t*>(src.memory_bytes.data()),
+          src.memory_bytes.size());
+        if (!src.memory_bytes.empty()) {
+          out.write(src.memory_bytes.data(), static_cast<std::streamsize>(src.memory_bytes.size()));
+        }
+      }
+
+      if (!out) {
+        out.close();
+        fs::remove(tmp_zip, ec);
+        err_out = "حدث خطأ أثناء الكتابة على القرص.";
+        return false;
+      }
+
+      uint32_t final_crc = ~running_crc;
+      uint32_t final_sz = static_cast<uint32_t>(entry_sz);
+      std::streampos end_data_pos = out.tellp();
+      out.seekp(static_cast<std::streamoff>(local_off) + 14, std::ios::beg);
+      std::vector<uint8_t> patch;
+      write_u32_le(patch, final_crc);
+      write_u32_le(patch, final_sz);
+      write_u32_le(patch, final_sz);
+      out.write(reinterpret_cast<const char*>(patch.data()), static_cast<std::streamsize>(patch.size()));
+      out.seekp(end_data_pos, std::ios::beg);
+
+      cds.push_back({std::move(clean_name), final_crc, final_sz, local_off});
+    }
+
+    std::streampos cd_start_pos = out.tellp();
+    if (cd_start_pos < 0 || static_cast<uint64_t>(cd_start_pos) > 0xFFFFFFFFULL) {
+      out.close();
+      fs::remove(tmp_zip, ec);
+      err_out = "حجم النسخة الاحتياطية يتجاوز الحد المسموح.";
+      return false;
+    }
+    uint32_t cd_start = static_cast<uint32_t>(cd_start_pos);
+
+    for (const auto& m : cds) {
+      std::vector<uint8_t> ch;
+      ch.reserve(46);
+      write_u32_le(ch, 0x02014B50u);
+      write_u16_le(ch, 20);
+      write_u16_le(ch, 20);
+      write_u16_le(ch, 0x0800u);
+      write_u16_le(ch, 0);
+      write_u16_le(ch, 0);
+      write_u16_le(ch, 0);
+      write_u32_le(ch, m.crc);
+      write_u32_le(ch, m.size);
+      write_u32_le(ch, m.size);
+      write_u16_le(ch, static_cast<uint16_t>(m.name.size()));
+      write_u16_le(ch, 0);
+      write_u16_le(ch, 0);
+      write_u16_le(ch, 0);
+      write_u16_le(ch, 0);
+      write_u32_le(ch, 0);
+      write_u32_le(ch, m.offset);
+      out.write(reinterpret_cast<const char*>(ch.data()), static_cast<std::streamsize>(ch.size()));
+      out.write(m.name.data(), static_cast<std::streamsize>(m.name.size()));
+    }
+
+    std::streampos cd_end_pos = out.tellp();
+    uint32_t cd_size = static_cast<uint32_t>(cd_end_pos - cd_start_pos);
+    std::vector<uint8_t> eocd;
+    eocd.reserve(22);
+    write_u32_le(eocd, 0x06054B50u);
+    write_u16_le(eocd, 0);
+    write_u16_le(eocd, 0);
+    write_u16_le(eocd, static_cast<uint16_t>(cds.size()));
+    write_u16_le(eocd, static_cast<uint16_t>(cds.size()));
+    write_u32_le(eocd, cd_size);
+    write_u32_le(eocd, cd_start);
+    write_u16_le(eocd, 0);
+    out.write(reinterpret_cast<const char*>(eocd.data()), static_cast<std::streamsize>(eocd.size()));
+    out.flush();
+    if (!out) {
+      out.close();
+      fs::remove(tmp_zip, ec);
+      err_out = "تعذر إتمام كتابة حزمة ZIP.";
+      return false;
+    }
+  }
+
+  fs::rename(tmp_zip, dest_zip, ec);
+  if (ec) {
+    ec.clear();
+    fs::remove(dest_zip, ec);
+    ec.clear();
+    fs::rename(tmp_zip, dest_zip, ec);
+    if (ec) {
+      fs::remove(tmp_zip, ec);
+      err_out = "تعذر حفظ ملف النسخة الاحتياطية في المسار المحدد.";
+      return false;
+    }
+  }
+  return true;
+}
+
+struct ZipEntryInfo {
+  std::string name;
+  uint16_t method = 0;
+  uint32_t crc = 0;
+  uint32_t comp_size = 0;
+  uint32_t uncomp_size = 0;
+  uint64_t data_offset = 0;
+};
+
+inline bool list_zip_file_entries(const std::filesystem::path& src_zip,
+                                  std::vector<ZipEntryInfo>& entries_out,
+                                  std::string& err_out) {
+  entries_out.clear();
+  err_out.clear();
+  std::ifstream in(src_zip, std::ios::binary | std::ios::ate);
+  if (!in.is_open()) {
+    err_out = "تعذر فتح ملف النسخة الاحتياطية (.zip).";
+    return false;
+  }
+  std::streampos end_pos = in.tellg();
+  if (end_pos < 22) {
+    err_out = "ملف النسخة الاحتياطية غير مكتمل أو تالف.";
+    return false;
+  }
+  uint64_t file_size = static_cast<uint64_t>(end_pos);
+  uint64_t tail_len = (file_size > 65557ULL) ? 65557ULL : file_size;
+  uint64_t tail_start = file_size - tail_len;
+  in.seekg(static_cast<std::streamoff>(tail_start), std::ios::beg);
+  std::vector<uint8_t> tail(static_cast<size_t>(tail_len));
+  in.read(reinterpret_cast<char*>(tail.data()), static_cast<std::streamsize>(tail.size()));
+  if (!in) {
+    err_out = "تعذر قراءة تذييل حزمة ZIP.";
+    return false;
+  }
+
+  size_t eocd = std::string::npos;
+  for (size_t i = tail.size() - 22; ; --i) {
+    if (tail[i] == 0x50 && tail[i + 1] == 0x4B && tail[i + 2] == 0x05 && tail[i + 3] == 0x06) {
+      eocd = i;
+      break;
+    }
+    if (i == 0) break;
+  }
+  if (eocd == std::string::npos) {
+    err_out = "الملف المختار ليس بصيغة ZIP صالحة.";
+    return false;
+  }
+
+  uint16_t total_entries = read_u16_le(&tail[eocd + 10]);
+  uint32_t cd_size = read_u32_le(&tail[eocd + 12]);
+  uint32_t cd_offset = read_u32_le(&tail[eocd + 16]);
+  if (static_cast<uint64_t>(cd_offset) + static_cast<uint64_t>(cd_size) > file_size) {
+    err_out = "فهرس ملف النسخة الاحتياطية غير صالح.";
+    return false;
+  }
+
+  std::vector<uint8_t> cd(cd_size);
+  in.seekg(static_cast<std::streamoff>(cd_offset), std::ios::beg);
+  if (cd_size > 0) {
+    in.read(reinterpret_cast<char*>(cd.data()), static_cast<std::streamsize>(cd.size()));
+    if (!in) {
+      err_out = "تعذر قراءة محتويات حزمة النسخة الاحتياطية.";
+      return false;
+    }
+  }
+
+  size_t pos = 0;
+  for (uint16_t idx = 0; idx < total_entries; ++idx) {
+    if (pos + 46 > cd.size()) break;
+    if (read_u32_le(&cd[pos]) != 0x02014B50u) break;
+    uint16_t method = read_u16_le(&cd[pos + 10]);
+    uint32_t crc = read_u32_le(&cd[pos + 16]);
+    uint32_t comp_size = read_u32_le(&cd[pos + 20]);
+    uint32_t uncomp_size = read_u32_le(&cd[pos + 24]);
+    uint16_t name_len = read_u16_le(&cd[pos + 28]);
+    uint16_t extra_len = read_u16_le(&cd[pos + 30]);
+    uint16_t cmt_len = read_u16_le(&cd[pos + 32]);
+    uint32_t local_off = read_u32_le(&cd[pos + 42]);
+    if (pos + 46 + name_len > cd.size()) break;
+    std::string raw_name(reinterpret_cast<const char*>(&cd[pos + 46]), name_len);
+    pos += 46 + name_len + extra_len + cmt_len;
+
+    if (raw_name.empty() || raw_name.back() == '/') continue;
+    std::string clean_name;
+    if (!sanitize_zip_rel_path(raw_name, clean_name)) continue;
+    if (static_cast<uint64_t>(local_off) + 30 > file_size) continue;
+
+    uint8_t lh[30]{};
+    in.seekg(static_cast<std::streamoff>(local_off), std::ios::beg);
+    in.read(reinterpret_cast<char*>(lh), 30);
+    if (!in || read_u32_le(lh) != 0x04034B50u) continue;
+    uint16_t l_name_len = read_u16_le(&lh[26]);
+    uint16_t l_extra_len = read_u16_le(&lh[28]);
+    uint64_t data_off = static_cast<uint64_t>(local_off) + 30ULL + l_name_len + l_extra_len;
+    if (data_off + comp_size > file_size) continue;
+
+    ZipEntryInfo info;
+    info.name = std::move(clean_name);
+    info.method = method;
+    info.crc = crc;
+    info.comp_size = comp_size;
+    info.uncomp_size = uncomp_size;
+    info.data_offset = data_off;
+    entries_out.push_back(std::move(info));
+  }
+  return !entries_out.empty();
+}
+
+inline bool extract_zip_entry_to_memory(const std::filesystem::path& src_zip,
+                                        const ZipEntryInfo& info,
+                                        std::string& out_str,
+                                        std::string& err_out) {
+  out_str.clear();
+  err_out.clear();
+  std::ifstream in(src_zip, std::ios::binary);
+  if (!in.is_open()) {
+    err_out = "تعذر فتح ملف ZIP.";
+    return false;
+  }
+  in.seekg(static_cast<std::streamoff>(info.data_offset), std::ios::beg);
+  std::vector<uint8_t> comp(info.comp_size);
+  if (info.comp_size > 0) {
+    in.read(reinterpret_cast<char*>(comp.data()), static_cast<std::streamsize>(comp.size()));
+    if (!in) {
+      err_out = "تعذر قراءة بيانات المدخل من ZIP.";
+      return false;
+    }
+  }
+  if (info.method == 0) {
+    if (crc32_bytes(comp.data(), comp.size()) != info.crc) {
+      err_out = "تلف بيانات داخل حزمة النسخة الاحتياطية (CRC mismatch).";
+      return false;
+    }
+    out_str.assign(reinterpret_cast<const char*>(comp.data()), comp.size());
+    return true;
+  }
+  if (info.method == 8) {
+    std::vector<uint8_t> out;
+    size_t cap = (info.uncomp_size + 4096u > 64u * 1024u * 1024u)
+                   ? (info.uncomp_size + 4096u)
+                   : (64u * 1024u * 1024u);
+    if (!detail::inflate_raw(comp.data(), comp.size(), out, cap)) {
+      err_out = "تعذر فك ضغط بيانات النسخة الاحتياطية.";
+      return false;
+    }
+    if (crc32_bytes(out.data(), out.size()) != info.crc) {
+      err_out = "تلف بيانات مفكوكة داخل حزمة النسخة الاحتياطية (CRC mismatch).";
+      return false;
+    }
+    out_str.assign(reinterpret_cast<const char*>(out.data()), out.size());
+    return true;
+  }
+  err_out = "طريقة ضغط غير مدعومة داخل حزمة ZIP.";
+  return false;
+}
+
+inline bool extract_zip_entry_to_file(const std::filesystem::path& src_zip,
+                                      const ZipEntryInfo& info,
+                                      const std::filesystem::path& dest_file,
+                                      std::string& err_out) {
+  namespace fs = std::filesystem;
+  err_out.clear();
+  std::error_code ec;
+  if (dest_file.has_parent_path()) {
+    fs::create_directories(dest_file.parent_path(), ec);
+  }
+
+  if (info.method == 8) {
+    std::string raw;
+    if (!extract_zip_entry_to_memory(src_zip, info, raw, err_out)) return false;
+    std::ofstream out(dest_file, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+      err_out = "تعذر كتابة الملف المستعاد على القرص.";
+      return false;
+    }
+    if (!raw.empty()) out.write(raw.data(), static_cast<std::streamsize>(raw.size()));
+    out.flush();
+    return !out.fail();
+  }
+
+  if (info.method != 0) {
+    err_out = "طريقة ضغط غير مدعومة.";
+    return false;
+  }
+
+  std::ifstream in(src_zip, std::ios::binary);
+  std::ofstream out(dest_file, std::ios::binary | std::ios::trunc);
+  if (!in.is_open() || !out.is_open()) {
+    err_out = "تعذر فتح المسار أثناء الاستعادة.";
+    return false;
+  }
+
+  in.seekg(static_cast<std::streamoff>(info.data_offset), std::ios::beg);
+  std::vector<uint8_t> buf(65536);
+  uint32_t remaining = info.comp_size;
+  uint32_t running_crc = 0xFFFFFFFFu;
+  while (remaining > 0) {
+    size_t want = (remaining < buf.size()) ? static_cast<size_t>(remaining) : buf.size();
+    in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(want));
+    std::streamsize got = in.gcount();
+    if (got <= 0) {
+      err_out = "نهاية غير متوقعة أثناء قراءة ملف من النسخة الاحتياطية.";
+      return false;
+    }
+    running_crc = crc32_update(running_crc, buf.data(), static_cast<size_t>(got));
+    out.write(reinterpret_cast<const char*>(buf.data()), got);
+    if (!out) {
+      err_out = "تعذر كتابة الملف المستعاد على القرص.";
+      return false;
+    }
+    remaining -= static_cast<uint32_t>(got);
+  }
+  out.flush();
+  if ((~running_crc) != info.crc) {
+    err_out = "تلف أحد الملفات أثناء الاستعادة (CRC mismatch).";
+    return false;
+  }
+  return true;
 }
 
 } // namespace clienix::xlsx_compat

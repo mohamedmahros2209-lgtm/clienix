@@ -223,6 +223,64 @@ void test_xlsx_compat() {
   assert(mapped.phone == "01012345678");
 }
 
+void test_streaming_backup_zip() {
+  namespace fs = std::filesystem;
+  std::string clean;
+  assert(xlsx_compat::sanitize_zip_rel_path("../secret.txt", clean) == false);
+  assert(xlsx_compat::sanitize_zip_rel_path("Archive/../../etc/passwd", clean) == false);
+  assert(xlsx_compat::sanitize_zip_rel_path("C:\\Users\\test.pdf", clean) == false);
+  assert(xlsx_compat::sanitize_zip_rel_path("Archive\\101 - شركة النور\\إقرار.pdf", clean) == true);
+  assert(clean == "Archive/101 - شركة النور/إقرار.pdf");
+
+  fs::path tmp_dir = fs::temp_directory_path() / "clienix_zip_backup_test";
+  std::error_code ec;
+  fs::remove_all(tmp_dir, ec);
+  fs::create_directories(tmp_dir, ec);
+
+  fs::path scan_src = tmp_dir / "scan_sample.pdf";
+  std::string binary_payload("%PDF-1.7\x00\x01\xFE\xFF" "CLIENIX_SCAN_BINARY_DATA", 36);
+  for (int i = 0; i < 2000; ++i) binary_payload += "ABCD0123456789";
+  {
+    std::ofstream fout(scan_src, std::ios::binary | std::ios::trunc);
+    fout.write(binary_payload.data(), static_cast<std::streamsize>(binary_payload.size()));
+  }
+
+  fs::path zip_path = tmp_dir / "full_backup.zip";
+  std::vector<xlsx_compat::ZipStreamSource> sources = {
+    {"manifest.json", false, {}, R"({"format":"clienix_full_backup_v2","files_bundled":1})"},
+    {"database.json", false, {}, R"({"tables":{"clients":[{"id":1,"client_name":"شركة النور"}]}})"},
+    {"Archive/101 - شركة النور/2026/scan_sample.pdf", true, scan_src, ""}
+  };
+
+  std::string err;
+  assert(xlsx_compat::write_store_zip_to_file(zip_path, sources, err));
+  assert(fs::exists(zip_path, ec));
+
+  std::vector<xlsx_compat::ZipEntryInfo> entries;
+  assert(xlsx_compat::list_zip_file_entries(zip_path, entries, err));
+  assert(entries.size() == 3);
+
+  bool found_db = false;
+  bool found_scan = false;
+  for (const auto& e : entries) {
+    if (e.name == "database.json") {
+      std::string db_str;
+      assert(xlsx_compat::extract_zip_entry_to_memory(zip_path, e, db_str, err));
+      assert(db_str.find("شركة النور") != std::string::npos);
+      found_db = true;
+    } else if (e.name == "Archive/101 - شركة النور/2026/scan_sample.pdf") {
+      fs::path restored_scan = tmp_dir / "restored_scan.pdf";
+      assert(xlsx_compat::extract_zip_entry_to_file(zip_path, e, restored_scan, err));
+      std::ifstream fin(restored_scan, std::ios::binary);
+      std::string restored_bytes((std::istreambuf_iterator<char>(fin)), std::istreambuf_iterator<char>());
+      assert(restored_bytes == binary_payload);
+      found_scan = true;
+    }
+  }
+  assert(found_db && found_scan);
+  fs::remove_all(tmp_dir, ec);
+}
+
 int main() {
   test_json();
   test_crypto_nist_and_pbkdf2();
@@ -230,6 +288,7 @@ int main() {
   test_hidden_updater_and_safe_ui_json();
   test_sql_compat_and_tax_validation();
   test_xlsx_compat();
+  test_streaming_backup_zip();
   std::cout << "All CLIENIX C++20 core unit tests passed successfully.\n";
   return 0;
 }

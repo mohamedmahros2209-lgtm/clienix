@@ -387,9 +387,14 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
     if (method == "list_audit") return state.db.list_audit_log(p.get("username").as_string("all"), p.get("query").as_string(""));
   }
   if (method == "create_backup") {
-    std::string dest = win32_pick_save_file(state.hwnd, L"CLIENIX Backup (*.json)\0*.json\0", L"clienix_backup.json", L"json");
+    std::string dest = win32_pick_save_file(state.hwnd, L"CLIENIX Full Backup (*.zip)\0*.zip\0", L"clienix_backup.zip", L"zip");
     if (dest.empty()) return JsonValue(JsonObject{{"ok", false}, {"cancelled", true}});
     return state.db.create_backup(dest, state.active_user);
+  }
+  if (method == "restore_backup") {
+    auto picked = win32_pick_files(state.hwnd, L"CLIENIX Backup (*.zip;*.json)\0*.zip;*.json\0All Files (*.*)\0*.*\0", false);
+    if (picked.empty()) return JsonValue(JsonObject{{"ok", false}, {"cancelled", true}});
+    return state.db.restore_backup(picked[0], state.active_user);
   }
   if (method == "pick_backup_dir") {
     std::string dir = win32_pick_folder(state.hwnd, L"اختر مجلد حفظ النسخ الاحتياطي التلقائي");
