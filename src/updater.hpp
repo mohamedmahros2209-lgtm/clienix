@@ -26,7 +26,7 @@
 #endif
 
 #ifndef CLIENIX_APP_VERSION
-#define CLIENIX_APP_VERSION "1.0.1"
+#define CLIENIX_APP_VERSION "1.0.3"
 #endif
 
 namespace clienix::updater {

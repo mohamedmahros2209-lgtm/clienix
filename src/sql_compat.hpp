@@ -165,6 +165,7 @@ inline std::vector<std::string> sqlite_schema_statements() {
     "activity TEXT NOT NULL DEFAULT '',"
     "phone TEXT NOT NULL DEFAULT '',"
     "contact_person TEXT NOT NULL DEFAULT '',"
+    "address TEXT NOT NULL DEFAULT '',"
     "notes TEXT NOT NULL DEFAULT '',"
     "archived INTEGER NOT NULL DEFAULT 0,"
     "is_vat INTEGER NOT NULL DEFAULT 0,"
@@ -202,7 +203,11 @@ inline std::vector<std::string> sqlite_schema_statements() {
     "doc_year TEXT NOT NULL,"
     "file_path TEXT NOT NULL,"
     "uploaded_at TEXT DEFAULT CURRENT_TIMESTAMP,"
-    "folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL)",
+    "folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,"
+    "is_deleted INTEGER NOT NULL DEFAULT 0,"
+    "deleted_at TEXT NOT NULL DEFAULT '',"
+    "deleted_ts INTEGER NOT NULL DEFAULT 0,"
+    "deleted_by TEXT NOT NULL DEFAULT '')",
 
     "CREATE TABLE IF NOT EXISTS document_text_index ("
     "doc_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,"
@@ -273,6 +278,7 @@ inline std::vector<std::string> sqlite_schema_statements() {
     "updated_at TEXT DEFAULT CURRENT_TIMESTAMP)",
 
     "CREATE INDEX IF NOT EXISTS idx_documents_client_folder ON documents(client_id, folder_id)",
+    "CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents(is_deleted, deleted_ts)",
     "CREATE INDEX IF NOT EXISTS idx_documents_year ON documents(doc_year)",
     "CREATE INDEX IF NOT EXISTS idx_client_files_cid ON client_files(client_id)",
     "CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(client_id, done, due_date)",

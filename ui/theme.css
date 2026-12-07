@@ -1,63 +1,69 @@
 :root {
-  --clx-bg: #eef4fb;
-  --clx-surface: #ffffff;
-  --clx-surface-alt: #f5f9ff;
-  --clx-surface-elevated: #e6eff9;
-  --clx-ink: #06152b;
-  --clx-ink-muted: #52657d;
-  --clx-border: #cbdcf0;
+  --clx-bg: #e7f1fc;
+  --clx-surface: rgba(255, 255, 255, 0.74);
+  --clx-surface-solid: #ffffff;
+  --clx-surface-alt: rgba(246, 250, 255, 0.78);
+  --clx-surface-elevated: rgba(232, 243, 255, 0.84);
+  --clx-ink: #071934;
+  --clx-ink-muted: #4b617d;
+  --clx-border: rgba(186, 214, 245, 0.85);
   --clx-border-focus: #0ea5e9;
   --clx-navy: #0b2247;
-  --clx-navy-deep: #041024;
+  --clx-navy-deep: #061733;
   --clx-cyan: #0ea5e9;
   --clx-cyan-strong: #0284c7;
-  --clx-cyan-soft: #e0f2fe;
+  --clx-cyan-soft: rgba(224, 242, 254, 0.82);
   --clx-emerald: #059669;
-  --clx-emerald-soft: #d1fae5;
+  --clx-emerald-soft: rgba(209, 250, 229, 0.85);
   --clx-amber: #d97706;
-  --clx-amber-soft: #fef3c7;
+  --clx-amber-soft: rgba(254, 243, 199, 0.88);
   --clx-rose: #dc2626;
-  --clx-rose-soft: #fee2e2;
-  --clx-input-bg: #f8fbff;
+  --clx-rose-soft: rgba(254, 226, 226, 0.88);
+  --clx-input-bg: rgba(255, 255, 255, 0.86);
   --clx-input-text: #06152b;
-  --clx-glass-bg: rgba(255, 255, 255, 0.92);
-  --clx-glass-border: rgba(186, 214, 245, 0.9);
-  --clx-row-hover: #f1f7fe;
-  --clx-row-selected: #dbeafe;
-  --clx-shadow-sm: 0 2px 8px rgba(4, 16, 36, 0.06);
-  --clx-shadow-lg: 0 24px 60px rgba(4, 16, 36, 0.28);
-  --clx-radius: 12px;
+  --clx-glass-bg: rgba(255, 255, 255, 0.72);
+  --clx-glass-modal-bg: rgba(255, 255, 255, 0.90);
+  --clx-glass-border: rgba(255, 255, 255, 0.86);
+  --clx-glass-specular: inset 0 1.5px 0 rgba(255, 255, 255, 0.96), inset -1px 0 0 rgba(254, 240, 138, 0.36);
+  --clx-row-hover: rgba(224, 242, 254, 0.56);
+  --clx-row-selected: rgba(186, 230, 253, 0.68);
+  --clx-shadow-sm: 0 10px 28px rgba(10, 42, 84, 0.08);
+  --clx-shadow-lg: 0 26px 64px rgba(8, 32, 68, 0.22);
+  --clx-radius: 14px;
   --clx-radius-lg: 18px;
   --clx-font: "Segoe UI", "Tahoma", system-ui, sans-serif;
   --clx-mono: "Cascadia Code", "Consolas", monospace;
 }
 
 [data-theme="dark"] {
-  --clx-bg: #071224;
-  --clx-surface: #0d1d36;
-  --clx-surface-alt: #102342;
-  --clx-surface-elevated: #142a4d;
+  --clx-bg: #061226;
+  --clx-surface: rgba(13, 30, 58, 0.74);
+  --clx-surface-solid: #0d1e3a;
+  --clx-surface-alt: rgba(17, 38, 72, 0.78);
+  --clx-surface-elevated: rgba(22, 47, 88, 0.84);
   --clx-ink: #f8fbff;
   --clx-ink-muted: #cbd5e1;
-  --clx-border: #233f6b;
+  --clx-border: rgba(125, 211, 252, 0.24);
   --clx-border-focus: #38bdf8;
   --clx-cyan: #38bdf8;
-  --clx-cyan-strong: #0ea5e9;
-  --clx-cyan-soft: rgba(56, 189, 248, 0.16);
+  --clx-cyan-strong: #38bdf8;
+  --clx-cyan-soft: rgba(56, 189, 248, 0.18);
   --clx-emerald: #34d399;
-  --clx-emerald-soft: rgba(16, 185, 129, 0.18);
+  --clx-emerald-soft: rgba(16, 185, 129, 0.2);
   --clx-amber: #fbbf24;
-  --clx-amber-soft: rgba(245, 158, 11, 0.18);
+  --clx-amber-soft: rgba(245, 158, 11, 0.2);
   --clx-rose: #f87171;
-  --clx-rose-soft: rgba(239, 68, 68, 0.18);
-  --clx-input-bg: #13284b;
+  --clx-rose-soft: rgba(239, 68, 68, 0.2);
+  --clx-input-bg: rgba(16, 37, 72, 0.88);
   --clx-input-text: #ffffff;
-  --clx-glass-bg: rgba(13, 29, 54, 0.94);
-  --clx-glass-border: rgba(56, 189, 248, 0.32);
-  --clx-row-hover: #13284b;
-  --clx-row-selected: #193764;
-  --clx-shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.35);
-  --clx-shadow-lg: 0 28px 70px rgba(0, 0, 0, 0.65);
+  --clx-glass-bg: rgba(11, 26, 52, 0.78);
+  --clx-glass-modal-bg: rgba(12, 28, 56, 0.94);
+  --clx-glass-border: rgba(186, 230, 253, 0.24);
+  --clx-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset -1px 0 0 rgba(251, 191, 36, 0.12);
+  --clx-row-hover: rgba(30, 64, 118, 0.54);
+  --clx-row-selected: rgba(25, 65, 118, 0.76);
+  --clx-shadow-sm: 0 10px 30px rgba(0, 0, 0, 0.36);
+  --clx-shadow-lg: 0 30px 72px rgba(0, 0, 0, 0.62);
 }
 
 *, *::before, *::after {
@@ -69,10 +75,23 @@ html, body {
   padding: 0;
   height: 100%;
   font-family: var(--clx-font);
-  background: var(--clx-bg);
   color: var(--clx-ink);
   direction: rtl;
   -webkit-font-smoothing: antialiased;
+  background:
+    radial-gradient(ellipse at 88% 6%, rgba(254, 240, 138, 0.65), rgba(253, 224, 71, 0.16) 28%, transparent 56%),
+    radial-gradient(ellipse at 14% 88%, rgba(56, 189, 248, 0.28), transparent 52%),
+    linear-gradient(135deg, #f7fbff 0%, #e4effc 48%, #d7e9fc 100%);
+  background-attachment: fixed;
+}
+
+[data-theme="dark"] html,
+[data-theme="dark"] body {
+  background:
+    radial-gradient(ellipse at 86% 6%, rgba(251, 191, 36, 0.18), rgba(245, 158, 11, 0.05) 28%, transparent 52%),
+    radial-gradient(ellipse at 14% 88%, rgba(56, 189, 248, 0.24), transparent 52%),
+    linear-gradient(135deg, #040d1e 0%, #081a36 52%, #0c2347 100%);
+  background-attachment: fixed;
 }
 
 button, input, select, textarea {
@@ -83,7 +102,7 @@ button, input, select, textarea {
   display: none !important;
 }
 
-/* ==================== LOGIN GLASS SCREEN ==================== */
+/* ==================== SUN-ON-GLASS LOGIN STAGE ==================== */
 .clx-login-stage {
   min-height: 100vh;
   display: flex;
@@ -94,9 +113,46 @@ button, input, select, textarea {
   position: relative;
   overflow: hidden;
   background:
-    radial-gradient(circle at 18% 20%, rgba(14, 165, 233, 0.22), transparent 44%),
-    radial-gradient(circle at 82% 80%, rgba(2, 132, 199, 0.25), transparent 46%),
+    radial-gradient(circle at 86% 10%, rgba(254, 249, 195, 0.85), rgba(253, 224, 71, 0.24) 24%, transparent 52%),
+    radial-gradient(circle at 18% 82%, rgba(56, 189, 248, 0.34), transparent 48%),
+    linear-gradient(135deg, #dcecfb 0%, #c6e0f9 44%, #a8cef4 100%);
+}
+
+[data-theme="dark"] .clx-login-stage {
+  background:
+    radial-gradient(circle at 84% 12%, rgba(251, 191, 36, 0.22), transparent 40%),
+    radial-gradient(circle at 18% 82%, rgba(56, 189, 248, 0.28), transparent 46%),
     linear-gradient(135deg, #041024 0%, #0b2247 52%, #071936 100%);
+}
+
+/* Diagonal sunbeams across the entire glass screen */
+.clx-login-stage::before,
+.clx-shell::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background:
+    linear-gradient(118deg,
+      transparent 12%,
+      rgba(255, 255, 255, 0.24) 22%,
+      rgba(254, 249, 195, 0.16) 27%,
+      transparent 38%,
+      rgba(255, 255, 255, 0.14) 55%,
+      transparent 66%);
+}
+
+[data-theme="dark"] .clx-login-stage::before,
+[data-theme="dark"] .clx-shell::before {
+  background:
+    linear-gradient(118deg,
+      transparent 14%,
+      rgba(255, 255, 255, 0.05) 23%,
+      rgba(251, 191, 36, 0.04) 28%,
+      transparent 39%,
+      rgba(125, 211, 252, 0.05) 56%,
+      transparent 68%);
 }
 
 .clx-login-topbar {
@@ -106,19 +162,39 @@ button, input, select, textarea {
   display: flex;
   align-items: center;
   gap: 10px;
+  z-index: 3;
 }
 
 .clx-login-card {
+  position: relative;
+  z-index: 2;
   width: 100%;
   max-width: 450px;
   background: var(--clx-glass-bg);
-  border: 1px solid var(--clx-glass-border);
+  border: 1.5px solid var(--clx-glass-border);
   border-radius: 22px;
   padding: 32px 30px 26px;
-  box-shadow: var(--clx-shadow-lg);
-  backdrop-filter: blur(18px);
+  box-shadow: var(--clx-glass-specular), var(--clx-shadow-lg);
+  backdrop-filter: blur(24px) saturate(165%);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
   color: var(--clx-ink);
+  overflow: hidden;
   transition: background 0.25s ease, border-color 0.25s ease, color 0.25s ease;
+}
+
+.clx-login-card::after {
+  content: "";
+  position: absolute;
+  top: -45%;
+  right: -25%;
+  width: 90%;
+  height: 90%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.36) 0%, transparent 68%);
+  pointer-events: none;
+}
+
+[data-theme="dark"] .clx-login-card::after {
+  background: radial-gradient(circle, rgba(186, 230, 253, 0.09) 0%, transparent 68%);
 }
 
 .clx-brand-lockup {
@@ -127,6 +203,7 @@ button, input, select, textarea {
   align-items: center;
   text-align: center;
   margin-bottom: 22px;
+  position: relative;
 }
 
 .clx-brand-title {
@@ -171,6 +248,7 @@ button, input, select, textarea {
   border-radius: 10px;
   font-size: 14px;
   outline: none;
+  backdrop-filter: blur(8px);
   transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.2s ease;
 }
 
@@ -224,13 +302,13 @@ button, input, select, textarea {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 10px 18px;
+  padding: 9px 16px;
   border-radius: 10px;
   border: 1px solid transparent;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: transform 0.12s ease, background 0.18s ease, border-color 0.18s ease, opacity 0.15s ease;
+  transition: transform 0.12s ease, background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, opacity 0.15s ease;
   white-space: nowrap;
 }
 
@@ -246,7 +324,7 @@ button, input, select, textarea {
 .clx-btn-primary {
   background: linear-gradient(135deg, #0ea5e9, #0284c7);
   color: #ffffff;
-  box-shadow: 0 6px 18px rgba(14, 165, 233, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 6px 18px rgba(14, 165, 233, 0.32);
 }
 
 .clx-btn-primary:hover:not(:disabled) {
@@ -257,6 +335,11 @@ button, input, select, textarea {
   background: var(--clx-surface-elevated);
   color: var(--clx-ink);
   border-color: var(--clx-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+[data-theme="dark"] .clx-btn-secondary {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 
 .clx-btn-secondary:hover:not(:disabled) {
@@ -272,6 +355,13 @@ button, input, select, textarea {
 .clx-btn-emerald {
   background: linear-gradient(135deg, #10b981, #059669);
   color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+.clx-btn-amber {
+  background: var(--clx-amber-soft);
+  color: var(--clx-amber);
+  border-color: rgba(217, 119, 6, 0.35);
 }
 
 .clx-btn-full {
@@ -300,8 +390,9 @@ button, input, select, textarea {
   color: #7dd3fc;
 }
 
-/* ==================== MAIN WORKSPACE ==================== */
+/* ==================== MAIN SOLAR GLASS WORKSPACE ==================== */
 .clx-shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -309,11 +400,16 @@ button, input, select, textarea {
 }
 
 .clx-header {
+  position: relative;
+  z-index: 25;
   height: 62px;
   flex-shrink: 0;
-  background: var(--clx-navy-deep);
+  background: linear-gradient(115deg, rgba(6, 23, 51, 0.92) 0%, rgba(12, 42, 86, 0.88) 60%, rgba(24, 70, 122, 0.85) 100%);
+  backdrop-filter: blur(18px) saturate(155%);
+  -webkit-backdrop-filter: blur(18px) saturate(155%);
   color: #ffffff;
-  border-bottom: 1px solid rgba(56, 189, 248, 0.25);
+  border-bottom: 1px solid rgba(186, 230, 253, 0.36);
+  box-shadow: inset 0 1px 0 rgba(254, 240, 138, 0.22), 0 6px 20px rgba(4, 16, 36, 0.16);
   padding: 0 18px;
   display: flex;
   align-items: center;
@@ -334,9 +430,9 @@ button, input, select, textarea {
   font-size: 11px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(14, 165, 233, 0.2);
-  border: 1px solid rgba(56, 189, 248, 0.35);
-  color: #7dd3fc;
+  background: rgba(14, 165, 233, 0.22);
+  border: 1px solid rgba(125, 211, 252, 0.42);
+  color: #bae6fd;
 }
 
 .clx-header-actions {
@@ -366,18 +462,23 @@ button, input, select, textarea {
 }
 
 .clx-body {
+  position: relative;
+  z-index: 2;
   flex: 1;
   display: flex;
   min-height: 0;
   overflow: hidden;
 }
 
-/* ==================== HOVER SIDEBAR DRAWER ==================== */
+/* ==================== FROSTED HOVER SIDEBAR DRAWER ==================== */
 .clx-sidebar {
   width: 68px;
   flex-shrink: 0;
   background: var(--clx-surface);
-  border-left: 1px solid var(--clx-border);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border-left: 1px solid var(--clx-glass-border);
+  box-shadow: var(--clx-glass-specular), -4px 0 24px rgba(10, 40, 82, 0.06);
   display: flex;
   flex-direction: column;
   padding: 12px 10px;
@@ -389,7 +490,7 @@ button, input, select, textarea {
 
 .clx-sidebar:hover,
 .clx-sidebar.expanded {
-  width: 230px;
+  width: 242px;
 }
 
 .clx-nav-btn {
@@ -397,7 +498,7 @@ button, input, select, textarea {
   align-items: center;
   gap: 12px;
   padding: 10px 12px;
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--clx-ink);
   border-radius: 10px;
@@ -406,17 +507,19 @@ button, input, select, textarea {
   font-weight: 600;
   white-space: nowrap;
   text-align: right;
-  transition: background 0.16s ease, color 0.16s ease;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
 }
 
 .clx-nav-btn:hover {
   background: var(--clx-row-hover);
   color: var(--clx-cyan-strong);
+  border-color: var(--clx-border);
 }
 
 .clx-nav-btn.active {
   background: linear-gradient(135deg, #0ea5e9, #0284c7);
   color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 6px 16px rgba(14, 165, 233, 0.28);
 }
 
 .clx-nav-label {
@@ -441,7 +544,7 @@ button, input, select, textarea {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 .clx-kpi-grid {
@@ -451,14 +554,33 @@ button, input, select, textarea {
 }
 
 .clx-kpi-card {
+  position: relative;
+  overflow: hidden;
   background: var(--clx-surface);
-  border: 1px solid var(--clx-border);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid var(--clx-glass-border);
   border-radius: var(--clx-radius);
   padding: 14px 18px;
-  box-shadow: var(--clx-shadow-sm);
+  box-shadow: var(--clx-glass-specular), var(--clx-shadow-sm);
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.clx-kpi-card::after {
+  content: "";
+  position: absolute;
+  top: -35px;
+  right: -35px;
+  width: 110px;
+  height: 110px;
+  background: radial-gradient(circle, rgba(254, 240, 138, 0.34), transparent 70%);
+  pointer-events: none;
+}
+
+[data-theme="dark"] .clx-kpi-card::after {
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.18), transparent 70%);
 }
 
 .clx-kpi-label {
@@ -474,11 +596,14 @@ button, input, select, textarea {
 }
 
 .clx-panel {
+  position: relative;
   background: var(--clx-surface);
-  border: 1px solid var(--clx-border);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid var(--clx-glass-border);
   border-radius: var(--clx-radius-lg);
   padding: 18px 20px;
-  box-shadow: var(--clx-shadow-sm);
+  box-shadow: var(--clx-glass-specular), var(--clx-shadow-sm);
 }
 
 .clx-toolbar {
@@ -486,8 +611,8 @@ button, input, select, textarea {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
+  gap: 10px;
+  margin-bottom: 12px;
 }
 
 .clx-toolbar-group {
@@ -498,13 +623,134 @@ button, input, select, textarea {
 }
 
 .clx-search-box {
-  min-width: 260px;
+  min-width: 240px;
 }
 
+/* ==================== MAGNIFIER & 4-BAR SEARCH DRAWER ==================== */
+.clx-magnifier-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--clx-border);
+  background: var(--clx-surface-elevated);
+  color: var(--clx-ink);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  transition: all 0.18s ease;
+}
+
+.clx-magnifier-btn:hover,
+.clx-magnifier-btn.active {
+  background: linear-gradient(135deg, #0ea5e9, #0284c7);
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 6px 16px rgba(14, 165, 233, 0.28);
+}
+
+.clx-search-drawer {
+  background: var(--clx-surface-alt);
+  border: 1.5px solid var(--clx-border);
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+
+.clx-search-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 10px;
+  align-items: end;
+}
+
+.clx-search-grid .clx-field {
+  margin-bottom: 0;
+}
+
+/* ==================== EXCEL SUBTOTAL & COLUMN DRAG-UP ZONE ==================== */
+.clx-subtotal-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--clx-surface-elevated);
+  border: 1px solid var(--clx-border);
+  font-size: 12px;
+  color: var(--clx-ink-muted);
+}
+
+.clx-subtotal-bar strong {
+  color: var(--clx-cyan-strong);
+  font-size: 13px;
+}
+
+.clx-col-dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px 16px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  border: 2px dashed var(--clx-rose);
+  background: var(--clx-rose-soft);
+  color: var(--clx-rose);
+  font-size: 13px;
+  font-weight: 700;
+  transition: transform 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.clx-col-dropzone.drop-hover {
+  transform: scale(1.01);
+  box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.18);
+}
+
+.clx-th-draggable {
+  cursor: grab !important;
+  position: relative;
+  transition: background 0.15s ease;
+}
+
+.clx-th-draggable:hover {
+  background: var(--clx-cyan-soft) !important;
+}
+
+.clx-th-draggable:active {
+  cursor: grabbing !important;
+}
+
+.clx-floating-drag-ghost {
+  position: fixed;
+  z-index: 999;
+  pointer-events: none;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--clx-navy);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(125, 211, 252, 0.5);
+}
+
+/* ==================== TABLES ==================== */
 .clx-table-wrap {
   overflow-x: auto;
   border: 1px solid var(--clx-border);
   border-radius: 12px;
+  background: rgba(255, 255, 255, 0.36);
+}
+
+[data-theme="dark"] .clx-table-wrap {
+  background: rgba(8, 20, 42, 0.42);
 }
 
 .clx-table {
@@ -521,7 +767,6 @@ button, input, select, textarea {
   padding: 11px 12px;
   border-bottom: 1px solid var(--clx-border);
   white-space: nowrap;
-  cursor: pointer;
   user-select: none;
 }
 
@@ -555,7 +800,7 @@ button, input, select, textarea {
 .clx-badge-amber { background: var(--clx-amber-soft); color: var(--clx-amber); }
 .clx-badge-rose { background: var(--clx-rose-soft); color: var(--clx-rose); }
 
-/* ==================== FOLDERS & CARDS GRID ==================== */
+/* ==================== FOLDERS, IMPORT & USER CARDS ==================== */
 .clx-folders-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -564,6 +809,7 @@ button, input, select, textarea {
 
 .clx-folder-card {
   background: var(--clx-surface-alt);
+  backdrop-filter: blur(14px);
   border: 1.5px solid var(--clx-border);
   border-radius: 14px;
   padding: 16px;
@@ -571,37 +817,66 @@ button, input, select, textarea {
   flex-direction: column;
   gap: 10px;
   cursor: pointer;
+  box-shadow: var(--clx-glass-specular);
   transition: transform 0.14s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
 .clx-folder-card:hover {
   transform: translateY(-2px);
   border-color: var(--clx-cyan);
-  box-shadow: var(--clx-shadow-sm);
+  box-shadow: var(--clx-glass-specular), var(--clx-shadow-sm);
 }
 
 .clx-users-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
   gap: 14px;
 }
 
 .clx-user-card {
   background: var(--clx-surface-alt);
+  backdrop-filter: blur(14px);
   border: 1px solid var(--clx-border);
   border-radius: 14px;
   padding: 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  box-shadow: var(--clx-glass-specular);
 }
 
-/* ==================== MODALS (SHARED + UPDATE + DORMANT LICENSE) ==================== */
+.clx-import-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.clx-import-card {
+  background: var(--clx-surface-alt);
+  border: 1.5px solid var(--clx-border);
+  border-radius: 14px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  cursor: pointer;
+  text-align: right;
+  color: var(--clx-ink);
+  transition: transform 0.14s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.clx-import-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--clx-cyan);
+  box-shadow: var(--clx-shadow-sm);
+}
+
+/* ==================== FROSTED GLASS MODALS ==================== */
 .clx-modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(4, 16, 36, 0.72);
-  backdrop-filter: blur(6px);
+  background: rgba(4, 16, 36, 0.56);
+  backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -611,15 +886,17 @@ button, input, select, textarea {
 
 .clx-modal {
   width: 100%;
-  max-width: 580px;
+  max-width: 620px;
   max-height: 90vh;
   overflow-y: auto;
-  background: var(--clx-surface);
+  background: var(--clx-glass-modal-bg);
+  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
   color: var(--clx-ink);
-  border: 1px solid var(--clx-border);
+  border: 1.5px solid var(--clx-glass-border);
   border-radius: 18px;
   padding: 22px 24px;
-  box-shadow: var(--clx-shadow-lg);
+  box-shadow: var(--clx-glass-specular), var(--clx-shadow-lg);
 }
 
 .clx-modal-header {
@@ -649,6 +926,7 @@ button, input, select, textarea {
 
 .clx-modal-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
@@ -673,9 +951,10 @@ button, input, select, textarea {
   position: fixed;
   bottom: 22px;
   left: 22px;
-  background: var(--clx-navy);
+  background: rgba(11, 34, 71, 0.92);
+  backdrop-filter: blur(12px);
   color: #ffffff;
-  border: 1px solid rgba(56, 189, 248, 0.45);
+  border: 1px solid rgba(125, 211, 252, 0.45);
   border-radius: 12px;
   padding: 11px 18px;
   font-size: 13px;
@@ -695,7 +974,7 @@ button, input, select, textarea {
   margin-bottom: 12px;
 }
 
-/* ==================== TABLE GRID ALIGNMENT (headers centered over data) ==================== */
+/* ==================== TABLE GRID ALIGNMENT ==================== */
 .clx-table-grid th,
 .clx-table-grid td {
   text-align: center;
@@ -708,7 +987,6 @@ button, input, select, textarea {
 }
 
 .clx-table-grid thead th {
-  cursor: default;
   border-left: 1px solid var(--clx-border);
 }
 
@@ -720,7 +998,7 @@ button, input, select, textarea {
   white-space: nowrap;
 }
 
-/* ==================== CLIENT PICK LIST (user permissions modal) ==================== */
+/* ==================== CLIENT PICK LIST ==================== */
 .clx-pick-list {
   max-height: 220px;
   overflow-y: auto;

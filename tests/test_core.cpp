@@ -5,6 +5,7 @@
 #include "license.hpp"
 #include "updater.hpp"
 #include "sql_compat.hpp"
+#include "xlsx_compat.hpp"
 
 #include <cassert>
 #include <filesystem>
@@ -86,6 +87,7 @@ void test_dormant_licensing() {
 }
 
 void test_hidden_updater_and_safe_ui_json() {
+  assert(updater::SemVer::parse("v1.0.3") > updater::SemVer::parse("1.0.2"));
   assert(updater::SemVer::parse("v1.0.2") > updater::SemVer::parse("1.0.1"));
   assert(!(updater::SemVer::parse("1.0.1") > updater::SemVer::parse("v1.0.1")));
 
@@ -134,12 +136,62 @@ void test_sql_compat_and_tax_validation() {
   assert(stmts.size() >= 18);
 }
 
+void test_xlsx_compat() {
+  // 1. Template .xlsx roundtrip via parse_xlsx_bytes
+  auto tpl = xlsx_compat::generate_clients_template_xlsx_bytes();
+  assert(tpl.size() > 200);
+  assert(tpl[0] == 'P' && tpl[1] == 'K');
+  std::vector<std::vector<std::string>> parsed;
+  std::string err;
+  assert(xlsx_compat::parse_xlsx_bytes(tpl, parsed, err));
+  assert(parsed.size() == 1);
+  assert(parsed[0].size() == 7);
+  assert(parsed[0][0] == "اسم العميل");
+  assert(parsed[0][1] == "رقم الملف");
+  assert(parsed[0][2] == "رقم التسجيل");
+  assert(parsed[0][3] == "رقم السجل");
+  assert(parsed[0][4] == "العنوان");
+  assert(parsed[0][5] == "النشاط");
+  assert(parsed[0][6] == "رقم التليفون");
+
+  auto col_map = xlsx_compat::detect_client_sheet_columns(parsed[0]);
+  assert(col_map.has_header == true);
+  assert(col_map.name == 0);
+  assert(col_map.file == 1);
+  assert(col_map.tax == 2);
+  assert(col_map.comm == 3);
+  assert(col_map.address == 4);
+  assert(col_map.activity == 5);
+  assert(col_map.phone == 6);
+
+  // 2. CSV semicolon Arabic row + shorthand file/sub
+  std::string csv =
+    "اسم العميل;رقم الملف;رقم التسجيل;رقم السجل;العنوان;النشاط;رقم التليفون\r\n"
+    "شركة النور للتجارة;105/2;١٢٣٤٥٦٧٨٩;77889;القاهرة - مدينة نصر;استيراد وتصدير;01012345678\r\n";
+  auto csv_rows = xlsx_compat::parse_csv_rows(csv);
+  assert(csv_rows.size() == 2);
+  auto cm2 = xlsx_compat::detect_client_sheet_columns(csv_rows[0]);
+  auto mapped = xlsx_compat::map_client_row(csv_rows[1], cm2);
+  assert(mapped.client_name == "شركة النور للتجارة");
+  assert(mapped.file_number == "105");
+  assert(mapped.file_sub == "2");
+  assert(mapped.tax_number == "١٢٣٤٥٦٧٨٩");
+  std::string norm_tax, tax_err;
+  assert(sql_compat::validate_tax_number(mapped.tax_number, norm_tax, tax_err));
+  assert(norm_tax == "123456789");
+  assert(mapped.commercial_register == "77889");
+  assert(mapped.address == "القاهرة - مدينة نصر");
+  assert(mapped.activity == "استيراد وتصدير");
+  assert(mapped.phone == "01012345678");
+}
+
 int main() {
   test_json();
   test_crypto_nist_and_pbkdf2();
   test_dormant_licensing();
   test_hidden_updater_and_safe_ui_json();
   test_sql_compat_and_tax_validation();
+  test_xlsx_compat();
   std::cout << "All CLIENIX C++20 core unit tests passed successfully.\n";
   return 0;
 }

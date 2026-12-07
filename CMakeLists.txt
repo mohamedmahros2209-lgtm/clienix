@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CLIENIX VERSION 1.0.1 LANGUAGES C CXX)
+project(CLIENIX VERSION 1.0.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,7 +9,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # switch to ON (1) in a future release to activate paid license key verification.
 option(CLIENIX_ENABLE_LICENSING "Enable paid license key verification" OFF)
 
-set(CLIENIX_APP_VERSION "1.0.1" CACHE STRING "CLIENIX Semantic Version")
+set(CLIENIX_APP_VERSION "1.0.3" CACHE STRING "CLIENIX Semantic Version")
 set(CLIENIX_REPO_HEX "" CACHE STRING "XOR-encoded GitHub repository slug for silent updates")
 set(SQLITE_AMALGAMATION_DIR "${CMAKE_SOURCE_DIR}/vendor/sqlite" CACHE PATH "Path containing sqlite3.c and sqlite3.h")
 set(WEBVIEW2_DIR "${CMAKE_SOURCE_DIR}/vendor/webview2" CACHE PATH "Path to WebView2 native SDK (include + x64/WebView2LoaderStatic.lib)")
@@ -80,6 +80,7 @@ target_link_libraries(CLIENIX PRIVATE
   advapi32
   user32
   gdi32
+  winspool
 )
 
 # 3) Stage final installation payload cleanly into ${CMAKE_BINARY_DIR}/stage_app

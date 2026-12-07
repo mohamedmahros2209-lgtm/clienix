@@ -40,6 +40,7 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 constexpr UINT WM_CLIENIX_ASYNC_RESULT = WM_APP + 101;
+constexpr UINT_PTR TIMER_AUTOBACKUP = 102;
 constexpr int IDI_CLIENIX_ICON = 101;
 
 std::wstring utf8_to_wide(const std::string& s) {
@@ -109,10 +110,10 @@ std::string win32_pick_save_file(HWND owner, const wchar_t* filter, const wchar_
   return "";
 }
 
-std::string win32_pick_folder(HWND owner) {
+std::string win32_pick_folder(HWND owner, const wchar_t* title = L"اختر مجلد البيانات المشترك (Archive)") {
   BROWSEINFOW bi{};
   bi.hwndOwner = owner;
-  bi.lpszTitle = L"اختر مجلد البيانات المشترك (Archive)";
+  bi.lpszTitle = title;
   bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_USENEWUI;
   PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
   if (!pidl) return "";
@@ -195,6 +196,17 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
     state.sync_titlebar_theme(dark);
     JsonValue prefs = state.db.get_ui_prefs();
     prefs["theme"] = dark ? "dark" : "light";
+    state.db.save_ui_prefs(prefs);
+    return JsonValue(JsonObject{{"ok", true}});
+  }
+
+  if (method == "save_ui_prefs") {
+    JsonValue prefs = state.db.get_ui_prefs();
+    if (p.is_object()) {
+      for (const auto& [k, v] : p.as_object()) {
+        prefs[k] = v;
+      }
+    }
     state.db.save_ui_prefs(prefs);
     return JsonValue(JsonObject{{"ok", true}});
   }
@@ -301,7 +313,7 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
   if (method == "delete_folder") return state.db.delete_folder(p.get("folder_id").as_int(), state.active_user);
   if (method == "restore_default_folders") return state.db.restore_default_folders(p.get("client_id").as_int(), state.active_user);
 
-  // Documents
+  // Documents & 90-Day Recycle Bin
   if (method == "list_documents") return state.db.list_folder_documents(p.get("client_id").as_int(), p.get("folder_id").as_int(0));
   if (method == "pick_and_add_documents") {
     auto files = win32_pick_files(state.hwnd, L"كل الملفات\0*.*\0المستندات الشائعة\0*.pdf;*.xlsx;*.xls;*.csv;*.docx;*.doc;*.txt;*.jpg;*.jpeg;*.png\0", true);
@@ -311,6 +323,10 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
   if (method == "update_document") return state.db.update_document(p.get("doc_id").as_int(), p.get("doc_title").as_string(), p.get("doc_year").as_string(), state.active_user);
   if (method == "move_document") return state.db.move_document(p.get("doc_id").as_int(), p.get("folder_id").as_int(0), state.active_user);
   if (method == "delete_document") return state.db.delete_document(p.get("doc_id").as_int(), state.active_user);
+  if (method == "list_trash") return state.db.list_trash(state.active_user);
+  if (method == "restore_document") return state.db.restore_document(p.get("doc_id").as_int(), state.active_user);
+  if (method == "purge_document") return state.db.purge_document_forever(p.get("doc_id").as_int(), state.active_user);
+  if (method == "empty_trash") return state.db.empty_trash(state.active_user);
   if (method == "search_documents") return state.db.search_documents(p.get("query").as_string(), state.active_user);
   if (method == "list_printers") return list_printers_json();
   if (method == "open_document" || method == "print_document" || method == "reveal_document") {
@@ -346,7 +362,7 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
   if (method == "list_portals") return state.db.list_client_portals(p.get("client_id").as_int());
   if (method == "save_portal") return state.db.save_client_portal(p.get("client_id").as_int(), p, state.active_user);
   if (method == "list_reminders") return state.db.list_reminders(p.get("client_id").as_int());
-  if (method == "list_upcoming_reminders") return state.db.list_upcoming_reminders();
+  if (method == "list_upcoming_reminders") return state.db.list_upcoming_reminders(state.active_user);
   if (method == "add_reminder") return state.db.add_reminder(p.get("client_id").as_int(), p.get("title").as_string(), p.get("due_date").as_string(), state.active_user);
   if (method == "toggle_reminder") return state.db.toggle_reminder(p.get("reminder_id").as_int(), p.get("done").as_bool(), state.active_user);
   if (method == "delete_reminder") return state.db.delete_reminder(p.get("reminder_id").as_int(), state.active_user);
@@ -358,12 +374,26 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
   if (method == "set_user_active") return state.db.set_user_active(p.get("user_id").as_int(), p.get("active").as_bool(), state.active_user);
   if (method == "delete_user") return state.db.delete_user(p.get("user_id").as_int(), state.active_user);
 
-  // Audit & Backup & CSV
+  // Audit, Backup & Excel/CSV Import/Export
   if (method == "list_audit") return state.db.list_audit_log(p.get("username").as_string("all"), p.get("query").as_string(""));
   if (method == "create_backup") {
     std::string dest = win32_pick_save_file(state.hwnd, L"CLIENIX Backup (*.json)\0*.json\0", L"clienix_backup.json", L"json");
     if (dest.empty()) return JsonValue(JsonObject{{"ok", false}, {"cancelled", true}});
     return state.db.create_backup(dest, state.active_user);
+  }
+  if (method == "pick_backup_dir") {
+    std::string dir = win32_pick_folder(state.hwnd, L"اختر مجلد حفظ النسخ الاحتياطي التلقائي");
+    return JsonValue(JsonObject{{"ok", !dir.empty()}, {"path", dir}});
+  }
+  if (method == "save_backup_config") {
+    return state.db.save_backup_config(
+      p.get("enabled").as_bool(false),
+      static_cast<int>(p.get("interval_days").as_int(7)),
+      p.get("folder").as_string(),
+      state.active_user);
+  }
+  if (method == "run_backup_now") {
+    return state.db.run_auto_backup_if_due(true, state.active_user);
   }
   if (method == "export_clients_csv") {
     std::string dest = win32_pick_save_file(state.hwnd, L"CSV Excel File (*.csv)\0*.csv\0", L"clienix_clients.csv", L"csv");
@@ -371,9 +401,19 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
     return state.db.export_clients_csv(dest);
   }
   if (method == "import_clients_csv") {
-    auto picked = win32_pick_files(state.hwnd, L"CSV Excel File (*.csv)\0*.csv\0", false);
+    auto picked = win32_pick_files(state.hwnd, L"Excel & CSV (*.xlsx;*.csv)\0*.xlsx;*.csv\0All Files (*.*)\0*.*\0", false);
     if (picked.empty()) return JsonValue(JsonObject{{"ok", false}, {"cancelled", true}});
-    return state.db.import_clients_csv(picked[0], state.active_user);
+    return state.db.import_clients_sheet(picked[0], state.active_user);
+  }
+  if (method == "import_clients_sheet") {
+    auto picked = win32_pick_files(state.hwnd, L"Excel & CSV (*.xlsx;*.csv)\0*.xlsx;*.csv\0All Files (*.*)\0*.*\0", false);
+    if (picked.empty()) return JsonValue(JsonObject{{"ok", false}, {"cancelled", true}});
+    return state.db.import_clients_sheet(picked[0], state.active_user);
+  }
+  if (method == "download_clients_template") {
+    std::string dest = win32_pick_save_file(state.hwnd, L"Excel Workbook (*.xlsx)\0*.xlsx\0", L"CLIENIX_Clients_Template.xlsx", L"xlsx");
+    if (dest.empty()) return JsonValue(JsonObject{{"ok", false}, {"cancelled", true}});
+    return state.db.export_clients_template_xlsx(dest);
   }
 
   return JsonValue(JsonObject{{"ok", false}, {"error", "أمر غير معروف."}});
@@ -436,9 +476,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
       if (wParam == 99) {
         KillTimer(hwnd, 99);
         PostQuitMessage(0);
+      } else if (wParam == TIMER_AUTOBACKUP && state) {
+        state->db.run_auto_backup_if_due(false, state->active_user.empty() ? "system" : state->active_user);
       }
       return 0;
     case WM_DESTROY:
+      KillTimer(hwnd, TIMER_AUTOBACKUP);
       if (state && !state->active_user.empty()) {
         state->db.update_user_presence(state->active_user, false);
       }
@@ -459,6 +502,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
   std::string db_err;
   if (!state.db.init_runtime(app_dir, db_err)) {
     MessageBoxW(nullptr, utf8_to_wide("تعذر تهيئة قاعدة البيانات: " + db_err).c_str(), L"CLIENIX", MB_ICONERROR);
+  } else {
+    state.db.run_auto_backup_if_due(false, "system");
   }
 
   WNDCLASSEXW wc{};
@@ -480,6 +525,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
   state.hwnd = hwnd;
   SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
+  SetTimer(hwnd, TIMER_AUTOBACKUP, 30 * 60 * 1000, nullptr);
 
   std::string theme = state.db.get_ui_prefs().get("theme").as_string("light");
   state.sync_titlebar_theme(theme == "dark");

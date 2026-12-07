@@ -1,6 +1,6 @@
 #define MyAppName "CLIENIX - Client Management System"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.1"
+  #define MyAppVersion "1.0.3"
 #endif
 #define MyAppPublisher "CLIENIX"
 #define MyAppExeName "CLIENIX.exe"

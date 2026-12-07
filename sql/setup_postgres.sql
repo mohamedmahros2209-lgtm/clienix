@@ -1,3 +1,15 @@
+-- ============================================================================
+-- CLIENIX v1.0.3 (C++ Edition) - PostgreSQL 17 / 18 Full Schema Script
+-- يبني قاعدة البيانات الكاملة المتوافقة 100% مع برنامج CLIENIX (14 جدولًا + الفهارس)
+-- غيّر كلمة المرور 'CLIENIX_StrongPass_2026' إلى كلمة مرور قوية من اختيارك قبل التنفيذ
+--
+-- طريقة التشغيل الموصى بها (عبر psql بأمر واحد):
+--   psql -U postgres -f setup_postgres.sql
+--
+-- إذا كنت تستخدم pgAdmin (Query Tool):
+--   1) نفّذ [الجزء الأول] فقط وأنت متصل بقاعدة postgres
+--   2) ثم افتح Query Tool جديدًا على قاعدة clienix ونفّذ [الجزء الثاني] بدون سطر \c clienix
+-- ============================================================================
 
 -- ========================= [الجزء الأول: على قاعدة postgres] =========================
 
@@ -86,7 +98,7 @@ CREATE TABLE IF NOT EXISTS folders (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_unique
     ON folders (client_id, COALESCE(file_id, 0), COALESCE(parent_id, 0), folder_name);
 
--- 5. جدول المستندات والمرفقات وسنة المستند
+-- 5. جدول المستندات والمرفقات وسنة المستند وسلة المهملات
 CREATE TABLE IF NOT EXISTS documents (
     id SERIAL PRIMARY KEY,
     client_id INTEGER NOT NULL REFERENCES clients (id) ON DELETE CASCADE,
@@ -94,7 +106,11 @@ CREATE TABLE IF NOT EXISTS documents (
     doc_year TEXT NOT NULL,
     file_path TEXT NOT NULL,
     uploaded_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    folder_id INTEGER REFERENCES folders (id) ON DELETE SET NULL
+    folder_id INTEGER REFERENCES folders (id) ON DELETE SET NULL,
+    is_deleted INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT NOT NULL DEFAULT '',
+    deleted_ts BIGINT NOT NULL DEFAULT 0,
+    deleted_by TEXT NOT NULL DEFAULT ''
 );
 
 -- 6. جدول فهرس البحث النصي داخل المستندات
@@ -183,6 +199,7 @@ CREATE TABLE IF NOT EXISTS user_presence (
 );
 
 CREATE INDEX IF NOT EXISTS idx_documents_client_folder ON documents (client_id, folder_id);
+CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents (is_deleted, deleted_ts);
 CREATE INDEX IF NOT EXISTS idx_documents_year ON documents (doc_year);
 CREATE INDEX IF NOT EXISTS idx_client_files_cid ON client_files (client_id);
 CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders (client_id, done, due_date);
