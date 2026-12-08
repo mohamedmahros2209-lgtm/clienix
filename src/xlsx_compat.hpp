@@ -723,6 +723,18 @@ inline std::vector<uint8_t> build_store_zip(const std::vector<std::pair<std::str
   return out;
 }
 
+struct PortalSheetData {
+  std::string portal_user;
+  std::string portal_password;
+  std::string gmail_email;
+  std::string gmail_password;
+
+  bool has_any() const {
+    return !portal_user.empty() || !portal_password.empty() ||
+           !gmail_email.empty() || !gmail_password.empty();
+  }
+};
+
 struct ImportedClientRow {
   std::string client_name;
   std::string file_number;
@@ -734,6 +746,9 @@ struct ImportedClientRow {
   std::string phone;
   std::string contact_person;
   std::string notes;
+  PortalSheetData tax_portal;
+  PortalSheetData sab_portal;
+  PortalSheetData einvoice_portal;
 };
 
 inline std::string xml_escape(const std::string& in) {
@@ -762,6 +777,38 @@ inline std::string col_index_to_letters(int idx) {
   }
   std::reverse(res.begin(), res.end());
   return res;
+}
+
+inline std::string build_clients_workbook_styles_xml() {
+  return
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+    "<fonts count=\"2\">"
+    "<font><sz val=\"11\"/><name val=\"Segoe UI\"/></font>"
+    "<font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"Segoe UI\"/></font>"
+    "</fonts>"
+    "<fills count=\"6\">"
+    "<fill><patternFill patternType=\"none\"/></fill>"
+    "<fill><patternFill patternType=\"gray125\"/></fill>"
+    "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF0B2247\"/><bgColor indexed=\"64\"/></patternFill></fill>"
+    "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF0F4C5C\"/><bgColor indexed=\"64\"/></patternFill></fill>"
+    "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1E3A8A\"/><bgColor indexed=\"64\"/></patternFill></fill>"
+    "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF065F46\"/><bgColor indexed=\"64\"/></patternFill></fill>"
+    "</fills>"
+    "<borders count=\"2\">"
+    "<border><left/><right/><top/><bottom/><diagonal/></border>"
+    "<border><left style=\"thin\"/><right style=\"thin\"/><top style=\"thin\"/><bottom style=\"thin\"/><diagonal/></border>"
+    "</borders>"
+    "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
+    "<cellXfs count=\"6\">"
+    "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
+    "<xf numFmtId=\"49\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>"
+    "<xf numFmtId=\"49\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
+    "<xf numFmtId=\"49\" fontId=\"1\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>"
+    "<xf numFmtId=\"49\" fontId=\"1\" fillId=\"4\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>"
+    "<xf numFmtId=\"49\" fontId=\"1\" fillId=\"5\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>"
+    "</cellXfs>"
+    "</styleSheet>";
 }
 
 inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<ImportedClientRow>& rows) {
@@ -795,29 +842,7 @@ inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<Import
     "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
     "</Relationships>";
 
-  const std::string styles =
-    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
-    "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
-    "<fonts count=\"2\">"
-    "<font><sz val=\"11\"/><name val=\"Segoe UI\"/></font>"
-    "<font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"Segoe UI\"/></font>"
-    "</fonts>"
-    "<fills count=\"3\">"
-    "<fill><patternFill patternType=\"none\"/></fill>"
-    "<fill><patternFill patternType=\"gray125\"/></fill>"
-    "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF0B2247\"/><bgColor indexed=\"64\"/></patternFill></fill>"
-    "</fills>"
-    "<borders count=\"2\">"
-    "<border><left/><right/><top/><bottom/><diagonal/></border>"
-    "<border><left style=\"thin\"/><right style=\"thin\"/><top style=\"thin\"/><bottom style=\"thin\"/><diagonal/></border>"
-    "</borders>"
-    "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
-    "<cellXfs count=\"3\">"
-    "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
-    "<xf numFmtId=\"49\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>"
-    "<xf numFmtId=\"49\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
-    "</cellXfs>"
-    "</styleSheet>";
+  const std::string styles = build_clients_workbook_styles_xml();
 
   std::string sheet1 =
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
@@ -834,31 +859,46 @@ inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<Import
     "<col min=\"8\" max=\"8\" width=\"18\" customWidth=\"1\"/>"
     "<col min=\"9\" max=\"9\" width=\"20\" customWidth=\"1\"/>"
     "<col min=\"10\" max=\"10\" width=\"26\" customWidth=\"1\"/>"
+    "<col min=\"11\" max=\"22\" width=\"26\" customWidth=\"1\"/>"
     "</cols>"
     "<sheetData>";
 
   const std::vector<std::string> headers = {
     "اسم العميل", "رقم الملف", "الفرعي", "رقم التسجيل", "رقم السجل",
-    "العنوان", "النشاط", "رقم التليفون", "المسؤول", "ملاحظات"
+    "العنوان", "النشاط", "رقم التليفون", "المسؤول", "ملاحظات",
+    "اسم مستخدم الضرائب العامة", "كلمة سر الضرائب العامة", "بريد الضرائب العامة", "كلمة سر بريد الضرائب العامة",
+    "اسم مستخدم الساب", "كلمة سر الساب", "بريد الساب", "كلمة سر بريد الساب",
+    "اسم مستخدم الفاتورة الإلكترونية", "كلمة سر الفاتورة الإلكترونية", "بريد الفاتورة الإلكترونية", "كلمة سر بريد الفاتورة الإلكترونية"
   };
 
-  auto append_row = [&](int row_num, const std::vector<std::string>& vals, const char* style_id, bool header_ht) {
-    sheet1 += "<row r=\"" + std::to_string(row_num) + "\"";
-    if (header_ht) sheet1 += " ht=\"26\" customHeight=\"1\"";
-    sheet1 += ">";
-    for (int c = 0; c < static_cast<int>(vals.size()); ++c) {
-      sheet1 += "<c r=\"" + col_index_to_letters(c) + std::to_string(row_num) + "\" t=\"inlineStr\" s=\"" + style_id + "\"><is><t>" + xml_escape(vals[static_cast<size_t>(c)]) + "</t></is></c>";
-    }
-    sheet1 += "</row>";
+  auto header_style_for = [](int c) -> const char* {
+    if (c < 10) return "1";
+    if (c < 14) return "3";
+    if (c < 18) return "4";
+    return "5";
   };
 
-  append_row(1, headers, "1", true);
+  sheet1 += "<row r=\"1\" ht=\"26\" customHeight=\"1\">";
+  for (int c = 0; c < static_cast<int>(headers.size()); ++c) {
+    sheet1 += "<c r=\"" + col_index_to_letters(c) + "1\" t=\"inlineStr\" s=\"" + header_style_for(c) + "\"><is><t>" + xml_escape(headers[static_cast<size_t>(c)]) + "</t></is></c>";
+  }
+  sheet1 += "</row>";
+
   int rnum = 2;
   for (const auto& cl : rows) {
-    append_row(rnum++, {
+    const std::vector<std::string> vals = {
       cl.client_name, cl.file_number, cl.file_sub, cl.tax_number, cl.commercial_register,
-      cl.address, cl.activity, cl.phone, cl.contact_person, cl.notes
-    }, "2", false);
+      cl.address, cl.activity, cl.phone, cl.contact_person, cl.notes,
+      cl.tax_portal.portal_user, cl.tax_portal.portal_password, cl.tax_portal.gmail_email, cl.tax_portal.gmail_password,
+      cl.sab_portal.portal_user, cl.sab_portal.portal_password, cl.sab_portal.gmail_email, cl.sab_portal.gmail_password,
+      cl.einvoice_portal.portal_user, cl.einvoice_portal.portal_password, cl.einvoice_portal.gmail_email, cl.einvoice_portal.gmail_password
+    };
+    sheet1 += "<row r=\"" + std::to_string(rnum) + "\">";
+    for (int c = 0; c < static_cast<int>(vals.size()); ++c) {
+      sheet1 += "<c r=\"" + col_index_to_letters(c) + std::to_string(rnum) + "\" t=\"inlineStr\" s=\"2\"><is><t>" + xml_escape(vals[static_cast<size_t>(c)]) + "</t></is></c>";
+    }
+    sheet1 += "</row>";
+    ++rnum;
   }
   sheet1 += "</sheetData></worksheet>";
 
@@ -903,32 +943,24 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
     "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
     "</Relationships>";
 
-  const std::string styles =
-    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
-    "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
-    "<fonts count=\"2\">"
-    "<font><sz val=\"11\"/><name val=\"Segoe UI\"/></font>"
-    "<font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"Segoe UI\"/></font>"
-    "</fonts>"
-    "<fills count=\"3\">"
-    "<fill><patternFill patternType=\"none\"/></fill>"
-    "<fill><patternFill patternType=\"gray125\"/></fill>"
-    "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF0B2247\"/><bgColor indexed=\"64\"/></patternFill></fill>"
-    "</fills>"
-    "<borders count=\"2\">"
-    "<border><left/><right/><top/><bottom/><diagonal/></border>"
-    "<border><left style=\"thin\"/><right style=\"thin\"/><top style=\"thin\"/><bottom style=\"thin\"/><diagonal/></border>"
-    "</borders>"
-    "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
-    "<cellXfs count=\"3\">"
-    "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
-    "<xf numFmtId=\"49\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>"
-    "<xf numFmtId=\"49\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
-    "</cellXfs>"
-    "</styleSheet>";
+  const std::string styles = build_clients_workbook_styles_xml();
 
-  // Exact 7 columns requested: اسم العميل, رقم الملف, رقم التسجيل, رقم السجل, العنوان, النشاط, رقم التليفون
-  const std::string sheet1 =
+  // 7 core client columns + 12 electronic portal columns (General Tax, SAB, E-Invoice)
+  const std::vector<std::string> headers = {
+    "اسم العميل", "رقم الملف", "رقم التسجيل", "رقم السجل", "العنوان", "النشاط", "رقم التليفون",
+    "اسم مستخدم الضرائب العامة", "كلمة سر الضرائب العامة", "بريد الضرائب العامة", "كلمة سر بريد الضرائب العامة",
+    "اسم مستخدم الساب", "كلمة سر الساب", "بريد الساب", "كلمة سر بريد الساب",
+    "اسم مستخدم الفاتورة الإلكترونية", "كلمة سر الفاتورة الإلكترونية", "بريد الفاتورة الإلكترونية", "كلمة سر بريد الفاتورة الإلكترونية"
+  };
+
+  auto header_style_for = [](int c) -> const char* {
+    if (c < 7) return "1";
+    if (c < 11) return "3";
+    if (c < 15) return "4";
+    return "5";
+  };
+
+  std::string sheet1 =
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
     "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
     "<sheetViews><sheetView rightToLeft=\"1\" workbookViewId=\"0\"/></sheetViews>"
@@ -940,28 +972,19 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
     "<col min=\"5\" max=\"5\" width=\"28\" customWidth=\"1\"/>"
     "<col min=\"6\" max=\"6\" width=\"22\" customWidth=\"1\"/>"
     "<col min=\"7\" max=\"7\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"8\" max=\"19\" width=\"26\" customWidth=\"1\"/>"
     "</cols>"
     "<sheetData>"
-    "<row r=\"1\" ht=\"26\" customHeight=\"1\">"
-    "<c r=\"A1\" t=\"inlineStr\" s=\"1\"><is><t>اسم العميل</t></is></c>"
-    "<c r=\"B1\" t=\"inlineStr\" s=\"1\"><is><t>رقم الملف</t></is></c>"
-    "<c r=\"C1\" t=\"inlineStr\" s=\"1\"><is><t>رقم التسجيل</t></is></c>"
-    "<c r=\"D1\" t=\"inlineStr\" s=\"1\"><is><t>رقم السجل</t></is></c>"
-    "<c r=\"E1\" t=\"inlineStr\" s=\"1\"><is><t>العنوان</t></is></c>"
-    "<c r=\"F1\" t=\"inlineStr\" s=\"1\"><is><t>النشاط</t></is></c>"
-    "<c r=\"G1\" t=\"inlineStr\" s=\"1\"><is><t>رقم التليفون</t></is></c>"
-    "</row>"
-    "<row r=\"2\">"
-    "<c r=\"A2\" t=\"inlineStr\" s=\"2\"><is><t></t></is></c>"
-    "<c r=\"B2\" t=\"inlineStr\" s=\"2\"><is><t></t></is></c>"
-    "<c r=\"C2\" t=\"inlineStr\" s=\"2\"><is><t></t></is></c>"
-    "<c r=\"D2\" t=\"inlineStr\" s=\"2\"><is><t></t></is></c>"
-    "<c r=\"E2\" t=\"inlineStr\" s=\"2\"><is><t></t></is></c>"
-    "<c r=\"F2\" t=\"inlineStr\" s=\"2\"><is><t></t></is></c>"
-    "<c r=\"G2\" t=\"inlineStr\" s=\"2\"><is><t></t></is></c>"
-    "</row>"
-    "</sheetData>"
-    "</worksheet>";
+    "<row r=\"1\" ht=\"26\" customHeight=\"1\">";
+
+  for (int c = 0; c < static_cast<int>(headers.size()); ++c) {
+    sheet1 += "<c r=\"" + col_index_to_letters(c) + "1\" t=\"inlineStr\" s=\"" + header_style_for(c) + "\"><is><t>" + xml_escape(headers[static_cast<size_t>(c)]) + "</t></is></c>";
+  }
+  sheet1 += "</row><row r=\"2\">";
+  for (int c = 0; c < static_cast<int>(headers.size()); ++c) {
+    sheet1 += "<c r=\"" + col_index_to_letters(c) + "2\" t=\"inlineStr\" s=\"2\"><is><t></t></is></c>";
+  }
+  sheet1 += "</row></sheetData></worksheet>";
 
   return build_store_zip({
     {"[Content_Types].xml", content_types},
@@ -972,6 +995,13 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
     {"xl/worksheets/sheet1.xml", sheet1},
   });
 }
+
+struct PortalColumnIndices {
+  int user = -1;
+  int password = -1;
+  int email = -1;
+  int email_password = -1;
+};
 
 struct ClientSheetColumnMap {
   int name = 0;
@@ -984,6 +1014,9 @@ struct ClientSheetColumnMap {
   int phone = 6;
   int contact = -1;
   int notes = -1;
+  PortalColumnIndices tax_portal;
+  PortalColumnIndices sab_portal;
+  PortalColumnIndices einvoice_portal;
   bool has_header = false;
 };
 
@@ -1002,6 +1035,45 @@ inline ClientSheetColumnMap detect_client_sheet_columns(const std::vector<std::s
   det.name = det.file = det.file_sub = det.tax = det.comm = det.address = det.activity = det.phone = det.contact = det.notes = -1;
   for (int i = 0; i < static_cast<int>(header.size()); ++i) {
     const std::string& h = header[static_cast<size_t>(i)];
+
+    // Match electronic portal columns FIRST so they never collide with core client fields
+    const bool has_mail = match_any(h, {"بريد", "ايميل", "إيميل", "جيميل", "mail", "email", "gmail"});
+    const bool has_pass = match_any(h, {"كلمة سر", "كلمه سر", "كلمة المرور", "كلمه المرور", "باسورد", "باسوورد", "pass", "pwd"});
+    const bool has_user = match_any(h, {"مستخدم", "user"});
+
+    PortalColumnIndices* portal_dst = nullptr;
+    if (match_any(h, {"الضرائب العامة", "ضرائب عامة", "الضرائب", "ضرائب", "tax_portal"}) ||
+        (match_any(h, {"tax"}) && (has_mail || has_pass || has_user))) {
+      portal_dst = &det.tax_portal;
+    } else if (match_any(h, {"الساب", "ساب", "sab", "sap"})) {
+      portal_dst = &det.sab_portal;
+    } else if (match_any(h, {"الفاتورة", "فاتورة", "einvoice", "e-invoice"})) {
+      portal_dst = &det.einvoice_portal;
+    }
+
+    if (portal_dst != nullptr && (has_mail || has_pass || has_user)) {
+      if (has_mail && has_pass && portal_dst->email_password < 0) {
+        portal_dst->email_password = i;
+        ++matched;
+        continue;
+      }
+      if (has_mail && !has_pass && portal_dst->email < 0) {
+        portal_dst->email = i;
+        ++matched;
+        continue;
+      }
+      if (has_pass && !has_mail && portal_dst->password < 0) {
+        portal_dst->password = i;
+        ++matched;
+        continue;
+      }
+      if (has_user && !has_mail && !has_pass && portal_dst->user < 0) {
+        portal_dst->user = i;
+        ++matched;
+        continue;
+      }
+    }
+
     if (det.name < 0 && match_any(h, {"اسم العميل", "العميل", "client_name", "name"})) { det.name = i; ++matched; }
     else if (det.file_sub < 0 && match_any(h, {"الفرعي", "فرعي", "file_sub", "sub"})) { det.file_sub = i; ++matched; }
     else if (det.file < 0 && match_any(h, {"رقم الملف", "الملف", "file_number", "file"})) { det.file = i; ++matched; }
@@ -1036,6 +1108,18 @@ inline ImportedClientRow map_client_row(const std::vector<std::string>& cols, co
   r.phone = get(m.phone);
   r.contact_person = get(m.contact);
   r.notes = get(m.notes);
+
+  auto read_portal = [&](const PortalColumnIndices& idx) -> PortalSheetData {
+    PortalSheetData p;
+    p.portal_user = get(idx.user);
+    p.portal_password = get(idx.password);
+    p.gmail_email = get(idx.email);
+    p.gmail_password = get(idx.email_password);
+    return p;
+  };
+  r.tax_portal = read_portal(m.tax_portal);
+  r.sab_portal = read_portal(m.sab_portal);
+  r.einvoice_portal = read_portal(m.einvoice_portal);
 
   // Support "105/2" shorthand inside file_number when no separate sub column exists
   if (r.file_sub.empty()) {

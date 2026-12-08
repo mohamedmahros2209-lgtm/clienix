@@ -1091,6 +1091,7 @@ JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_us
 
   auto rows = query_rows(sql, params);
   auto custom_vals = query_rows("SELECT client_id, field_key, field_value FROM client_custom_values");
+  auto all_files = query_rows("SELECT id, client_id, file_number, file_sub, label, is_hidden, is_primary FROM client_files ORDER BY is_primary DESC, sort_order ASC, id ASC");
 
   JsonValue list = JsonValue::array();
   for (auto& r : rows) {
@@ -1102,6 +1103,14 @@ JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_us
       }
     }
     r["custom_fields"] = cf;
+
+    JsonValue files_arr = JsonValue::array();
+    for (const auto& f : all_files) {
+      if (f.at("client_id").as_int(0) == cid) {
+        files_arr.as_array_mut().push_back(JsonValue(f));
+      }
+    }
+    r["files"] = files_arr;
     list.as_array_mut().push_back(JsonValue(std::move(r)));
   }
 
@@ -1168,8 +1177,45 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
 
   auto dup_rows = query_rows("SELECT id FROM clients WHERE file_number = ? AND file_sub = ?",
                              {DbParam::from_text(file_no), DbParam::from_text(file_sub)});
-  if (!dup_rows.empty()) {
-    return make_error("رقم الملف مسجّل مسبقًا لعميل آخر.");
+  auto dup_sf = query_rows("SELECT id FROM client_files WHERE file_number = ? AND file_sub = ?",
+                           {DbParam::from_text(file_no), DbParam::from_text(file_sub)});
+  if (!dup_rows.empty() || !dup_sf.empty()) {
+    return make_error("رقم الملف مسجّل مسبقًا.");
+  }
+
+  // Enforce non-duplicate tax_number: attach additional file numbers with the same tax_number as sub-files of the existing client
+  auto same_tax = query_rows("SELECT id, client_name, file_number, file_sub FROM clients WHERE tax_number = ? ORDER BY id ASC LIMIT 1",
+                             {DbParam::from_text(tax)});
+  if (!same_tax.empty()) {
+    int64_t existing_cid = same_tax[0]["id"].as_int(0);
+    std::string existing_name = same_tax[0]["client_name"].as_string();
+    auto ord_rows = query_rows("SELECT COALESCE(MAX(sort_order), 0) + 1 AS nxt FROM client_files WHERE client_id = ?",
+                               {DbParam::from_int(existing_cid)});
+    int64_t sf_ord = ord_rows.empty() ? 1 : ord_rows[0]["nxt"].as_int(1);
+    std::string sub_lbl = trim_str(payload.get("label").as_string());
+    if (sub_lbl.empty()) sub_lbl = trim_str(payload.get("activity").as_string());
+    if (sub_lbl.empty()) sub_lbl = "ملف فرعي";
+
+    std::string ferr;
+    int64_t fid = insert_returning_id(
+      "INSERT INTO client_files (client_id, file_number, file_sub, label, is_hidden, is_primary, sort_order) VALUES (?, ?, ?, ?, 0, 0, ?)",
+      {DbParam::from_int(existing_cid), DbParam::from_text(file_no), DbParam::from_text(file_sub),
+       DbParam::from_text(sub_lbl), DbParam::from_int(sf_ord)},
+      &ferr);
+    if (fid <= 0) return make_error(ferr.empty() ? "تعذر إضافة الملف الفرعي." : ferr);
+
+    std::string folder_lbl = "ملف " + file_no + (file_sub.empty() ? "" : "/" + file_sub);
+    get_or_create_folder(existing_cid, 0, fid, folder_lbl);
+    log_action(actor_username, "إضافة ملف فرعي بنفس الرقم الضريبي", existing_name + " <- " + file_no);
+    bump_sync();
+
+    JsonValue res = make_ok();
+    res["client_id"] = existing_cid;
+    res["file_id"] = fid;
+    res["merged_as_subfile"] = true;
+    res["existing_client_name"] = existing_name;
+    res["message"] = "الرقم الضريبي مسجّل للعميل «" + existing_name + "» — تم الإبقاء على الملف الرئيسي وإضافة الملف (" + file_no + ") كملف فرعي ضمن ملفاته.";
+    return res;
   }
 
   bool is_vat = payload.get("is_vat").as_bool(false);
@@ -1234,8 +1280,15 @@ JsonValue DbEngine::update_client(int64_t client_id, const JsonValue& payload, c
   }
   auto dup_rows = query_rows("SELECT id FROM clients WHERE file_number = ? AND file_sub = ? AND id <> ?",
                              {DbParam::from_text(file_no), DbParam::from_text(file_sub), DbParam::from_int(client_id)});
-  if (!dup_rows.empty()) {
-    return make_error("رقم الملف مسجّل مسبقًا لعميل آخر.");
+  auto dup_sf = query_rows("SELECT id FROM client_files WHERE file_number = ? AND file_sub = ? AND NOT (client_id = ? AND is_primary = 1)",
+                           {DbParam::from_text(file_no), DbParam::from_text(file_sub), DbParam::from_int(client_id)});
+  if (!dup_rows.empty() || !dup_sf.empty()) {
+    return make_error("رقم الملف مسجّل مسبقًا لعميل أو ملف آخر.");
+  }
+  auto dup_tax = query_rows("SELECT id, client_name FROM clients WHERE tax_number = ? AND id <> ?",
+                            {DbParam::from_text(tax), DbParam::from_int(client_id)});
+  if (!dup_tax.empty()) {
+    return make_error("رقم التسجيل الضريبي مسجّل مسبقًا للعميل «" + dup_tax[0]["client_name"].as_string() + "» ولا يمكن تكراره.");
   }
 
   bool is_vat = payload.get("is_vat").as_bool(false);
@@ -2461,11 +2514,47 @@ JsonValue DbEngine::run_auto_backup_if_due(bool force, const std::string& actor_
   return res;
 }
 
+namespace {
+inline std::unordered_map<int64_t, std::unordered_map<std::string, xlsx_compat::PortalSheetData>> load_portals_by_client_map(
+    const std::vector<DbRow>& portal_rows) {
+  std::unordered_map<int64_t, std::unordered_map<std::string, xlsx_compat::PortalSheetData>> by_client;
+  for (const auto& pr : portal_rows) {
+    int64_t cid = pr.at("client_id").as_int(0);
+    std::string pk = pr.at("portal_key").as_string();
+    if (cid <= 0 || pk.empty()) continue;
+    xlsx_compat::PortalSheetData d;
+    d.portal_user = pr.at("portal_user").as_string();
+    d.portal_password = pr.at("portal_password").as_string();
+    d.gmail_email = pr.at("gmail_email").as_string();
+    d.gmail_password = pr.at("gmail_password").as_string();
+    by_client[cid][pk] = std::move(d);
+  }
+  return by_client;
+}
+} // namespace
+
 JsonValue DbEngine::export_clients_csv(const std::string& dest_csv_path) {
-  auto rows = query_rows("SELECT client_name, file_number, file_sub, tax_number, commercial_register, address, activity, phone, contact_person, notes FROM clients ORDER BY display_order ASC, id ASC");
+  auto rows = query_rows("SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, address, activity, phone, contact_person, notes FROM clients ORDER BY display_order ASC, id ASC");
+  auto portal_rows = query_rows("SELECT client_id, portal_key, portal_user, portal_password, gmail_email, gmail_password FROM client_portals");
+  auto by_client = load_portals_by_client_map(portal_rows);
+
   std::string out = "\xEF\xBB\xBF"; // UTF-8 BOM for Excel Arabic support
-  out += "اسم العميل,رقم الملف,فرعي,رقم التسجيل,رقم السجل,العنوان,النشاط,رقم التليفون,المسؤول,ملاحظات\r\n";
+  out += "اسم العميل,رقم الملف,فرعي,رقم التسجيل,رقم السجل,العنوان,النشاط,رقم التليفون,المسؤول,ملاحظات,"
+         "اسم مستخدم الضرائب العامة,كلمة سر الضرائب العامة,بريد الضرائب العامة,كلمة سر بريد الضرائب العامة,"
+         "اسم مستخدم الساب,كلمة سر الساب,بريد الساب,كلمة سر بريد الساب,"
+         "اسم مستخدم الفاتورة الإلكترونية,كلمة سر الفاتورة الإلكترونية,بريد الفاتورة الإلكترونية,كلمة سر بريد الفاتورة الإلكترونية\r\n";
+
   for (const auto& r : rows) {
+    int64_t cid = r.at("id").as_int(0);
+    const auto& pm = by_client[cid];
+    auto get_p = [&](const char* key) -> xlsx_compat::PortalSheetData {
+      auto it = pm.find(key);
+      return (it != pm.end()) ? it->second : xlsx_compat::PortalSheetData{};
+    };
+    const auto tp = get_p("tax");
+    const auto sp = get_p("sab");
+    const auto ep = get_p("einvoice");
+
     out += csv_escape(r.at("client_name").as_string()) + "," +
            csv_escape(r.at("file_number").as_string()) + "," +
            csv_escape(r.at("file_sub").as_string()) + "," +
@@ -2475,7 +2564,13 @@ JsonValue DbEngine::export_clients_csv(const std::string& dest_csv_path) {
            csv_escape(r.at("activity").as_string()) + "," +
            csv_escape(r.at("phone").as_string()) + "," +
            csv_escape(r.at("contact_person").as_string()) + "," +
-           csv_escape(r.at("notes").as_string()) + "\r\n";
+           csv_escape(r.at("notes").as_string()) + "," +
+           csv_escape(tp.portal_user) + "," + csv_escape(tp.portal_password) + "," +
+           csv_escape(tp.gmail_email) + "," + csv_escape(tp.gmail_password) + "," +
+           csv_escape(sp.portal_user) + "," + csv_escape(sp.portal_password) + "," +
+           csv_escape(sp.gmail_email) + "," + csv_escape(sp.gmail_password) + "," +
+           csv_escape(ep.portal_user) + "," + csv_escape(ep.portal_password) + "," +
+           csv_escape(ep.gmail_email) + "," + csv_escape(ep.gmail_password) + "\r\n";
   }
   if (!write_text_file_atomic(dest_csv_path, out)) {
     return make_error("تعذر حفظ ملف التصدير.");
@@ -2492,11 +2587,15 @@ JsonValue DbEngine::export_clients_template_xlsx(const std::string& dest_xlsx_pa
 }
 
 JsonValue DbEngine::export_clients_xlsx(const std::string& dest_xlsx_path) {
-  auto rows = query_rows("SELECT client_name, file_number, file_sub, tax_number, commercial_register, address, activity, phone, contact_person, notes FROM clients ORDER BY display_order ASC, id ASC");
+  auto rows = query_rows("SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, address, activity, phone, contact_person, notes FROM clients ORDER BY display_order ASC, id ASC");
+  auto portal_rows = query_rows("SELECT client_id, portal_key, portal_user, portal_password, gmail_email, gmail_password FROM client_portals");
+  auto by_client = load_portals_by_client_map(portal_rows);
+
   std::vector<xlsx_compat::ImportedClientRow> items;
   items.reserve(rows.size());
   for (const auto& r : rows) {
     xlsx_compat::ImportedClientRow item;
+    int64_t cid = r.at("id").as_int(0);
     item.client_name = r.at("client_name").as_string();
     item.file_number = r.at("file_number").as_string();
     item.file_sub = r.at("file_sub").as_string();
@@ -2507,6 +2606,11 @@ JsonValue DbEngine::export_clients_xlsx(const std::string& dest_xlsx_path) {
     item.phone = r.at("phone").as_string();
     item.contact_person = r.at("contact_person").as_string();
     item.notes = r.at("notes").as_string();
+    if (auto cit = by_client.find(cid); cit != by_client.end()) {
+      if (auto pit = cit->second.find("tax"); pit != cit->second.end()) item.tax_portal = pit->second;
+      if (auto pit = cit->second.find("sab"); pit != cit->second.end()) item.sab_portal = pit->second;
+      if (auto pit = cit->second.find("einvoice"); pit != cit->second.end()) item.einvoice_portal = pit->second;
+    }
     items.push_back(std::move(item));
   }
   auto bytes = xlsx_compat::generate_clients_xlsx_bytes(items);
@@ -2541,6 +2645,7 @@ JsonValue DbEngine::import_clients_sheet(const std::string& file_path, const std
   size_t start_idx = col_map.has_header ? 1 : 0;
 
   int added = 0;
+  int merged = 0;
   int skipped = 0;
   JsonValue errs = JsonValue::array();
   for (size_t i = start_idx; i < raw_rows.size(); ++i) {
@@ -2561,7 +2666,25 @@ JsonValue DbEngine::import_clients_sheet(const std::string& file_path, const std
 
     JsonValue r = add_client(payload, actor_username);
     if (r.get("ok").as_bool(false)) {
-      ++added;
+      int64_t new_cid = r.get("client_id").as_int(0);
+      if (new_cid > 0) {
+        auto save_portal_if_present = [&](const char* key, const xlsx_compat::PortalSheetData& pd) {
+          if (!pd.has_any()) return;
+          JsonValue pp = JsonValue::object();
+          pp["portal_key"] = key;
+          pp["portal_user"] = pd.portal_user;
+          pp["portal_password"] = pd.portal_password;
+          pp["gmail_email"] = pd.gmail_email;
+          pp["gmail_password"] = pd.gmail_password;
+          pp["notes"] = "";
+          save_client_portal(new_cid, pp, actor_username);
+        };
+        save_portal_if_present("tax", mapped.tax_portal);
+        save_portal_if_present("sab", mapped.sab_portal);
+        save_portal_if_present("einvoice", mapped.einvoice_portal);
+      }
+      if (r.get("merged_as_subfile").as_bool(false)) ++merged;
+      else ++added;
     } else {
       ++skipped;
       if (errs.as_array().size() < 5) {
@@ -2572,6 +2695,7 @@ JsonValue DbEngine::import_clients_sheet(const std::string& file_path, const std
 
   JsonValue res = make_ok();
   res["added"] = static_cast<int64_t>(added);
+  res["merged"] = static_cast<int64_t>(merged);
   res["skipped"] = static_cast<int64_t>(skipped);
   res["errors"] = errs;
   return res;

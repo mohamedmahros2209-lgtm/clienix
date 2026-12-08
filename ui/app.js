@@ -21,6 +21,8 @@
     hiddenColumns: [...DEFAULT_HIDDEN_COLUMNS],
     searchOpen: false,
     searchFilters: { name: '', tax: '', activity: '', fileMain: '' },
+    sort: { key: null, dir: 'asc' },
+    _suppressSortClickUntil: 0,
     updateInfo: null,
   };
 
@@ -302,7 +304,8 @@
     openModal('استيراد بيانات العملاء من شيت إكسل', `
       <p style="margin:0 0 14px;font-size:13px;line-height:1.7;color:var(--clx-ink-muted);">
         الأعمدة المدعومة في شيت الإكسل (<span dir="ltr">.xlsx</span> أو <span dir="ltr">.csv</span>):
-        <strong style="color:var(--clx-ink);">اسم العميل، رقم الملف، رقم التسجيل، رقم السجل، العنوان، النشاط، رقم التليفون</strong>.
+        <strong style="color:var(--clx-ink);">اسم العميل، رقم الملف، رقم التسجيل، رقم السجل، العنوان، النشاط، رقم التليفون</strong>
+        بالإضافة إلى بيانات <strong style="color:var(--clx-ink);">المنظومة الإلكترونية (الضرائب العامة، الساب، الفاتورة الإلكترونية: اسم المستخدم، كلمة السر، البريد الإلكتروني، وكلمة سر البريد)</strong>.
       </p>
       <div class="clx-import-grid">
         <button type="button" class="clx-import-card" id="imp-pick-sheet-btn">
@@ -310,7 +313,7 @@
             <span class="clx-ico" style="width:20px;height:20px;"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></span>
           </div>
           <div style="font-weight:700;font-size:15px;">اختيار شيت إكسل</div>
-          <div style="font-size:12px;color:var(--clx-ink-muted);">اختر ملف Excel (.xlsx) أو (.csv) من جهازك لرفع العملاء مباشرة</div>
+          <div style="font-size:12px;color:var(--clx-ink-muted);">اختر ملف Excel (.xlsx) أو (.csv) من جهازك لرفع العملاء وبيانات المنظومة مباشرة</div>
         </button>
 
         <button type="button" class="clx-import-card" id="imp-download-tpl-btn">
@@ -318,7 +321,7 @@
             <span class="clx-ico" style="width:20px;height:20px;"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>
           </div>
           <div style="font-weight:700;font-size:15px;">تنزيل شيت إكسل</div>
-          <div style="font-size:12px;color:var(--clx-ink-muted);">تنزيل نموذج Excel جاهز ومنسق بالأعمدة السبعة لملئه وإعادة رفعه</div>
+          <div style="font-size:12px;color:var(--clx-ink-muted);">تنزيل نموذج Excel جاهز يضم بيانات العملاء والمنظومة الإلكترونية لملئه وإعادة رفعه</div>
         </button>
       </div>
       <div id="imp-status" style="margin-top:12px;font-size:13px;line-height:1.7;"></div>
@@ -334,9 +337,11 @@
         }
         if (res.ok) {
           const errs = (res.errors || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('');
+          const addedCnt = Number(res.added || 0);
+          const mergedCnt = Number(res.merged || 0);
           st.style.color = 'var(--clx-emerald)';
-          st.innerHTML = `تمت إضافة <strong>${Number(res.added || 0)}</strong> عميل بنجاح${res.skipped ? ` (تم تخطي ${res.skipped} صف)` : ''}.${errs ? `<ul style="margin:6px 0 0;color:var(--clx-rose);">${errs}</ul>` : ''}`;
-          showToast(`تم استيراد ${Number(res.added || 0)} عميل.`);
+          st.innerHTML = `تمت إضافة <strong>${addedCnt}</strong> عميل بنجاح${mergedCnt ? `، وإضافة <strong>${mergedCnt}</strong> ملف فرعي لعملاء بنفس الرقم الضريبي` : ''}${res.skipped ? ` (تم تخطي ${res.skipped} صف)` : ''}.${errs ? `<ul style="margin:6px 0 0;color:var(--clx-rose);">${errs}</ul>` : ''}`;
+          showToast(mergedCnt ? `تم استيراد ${addedCnt} عميل ودمج ${mergedCnt} ملف فرعي.` : `تم استيراد ${addedCnt} عميل.`);
           if (state.nav === 'clients' || state.nav === 'archive') void renderWorkspace();
         } else {
           st.style.color = 'var(--clx-rose)';
@@ -1228,19 +1233,73 @@
     });
   }
 
+  function getClientExtraSubfiles(c) {
+    return (c.files || []).filter((f) => Number(f.is_primary) === 0 && Number(f.is_hidden) === 0);
+  }
+
+  function formatClientSubfilesCell(c) {
+    const mainSub = String(c.file_sub || '').trim();
+    const extras = getClientExtraSubfiles(c);
+    if (!mainSub && extras.length === 0) return '';
+    const parts = [];
+    if (mainSub) parts.push(`<span dir="ltr">${escapeHtml(mainSub)}</span>`);
+    extras.forEach((f) => {
+      const code = `${f.file_number || ''}${f.file_sub ? '/' + f.file_sub : ''}`;
+      parts.push(`<span class="clx-subfile-tag" dir="ltr" title="${escapeHtml(f.label || 'ملف فرعي')}">${escapeHtml(code)}</span>`);
+    });
+    return `<div class="clx-subfile-list">${parts.join('')}</div>`;
+  }
+
+  function getClientSortValue(c, key) {
+    if (!key) return '';
+    if (key.startsWith('cf:')) {
+      const fk = key.slice(3);
+      return normalizeDigits((c.custom_fields && c.custom_fields[fk]) || '').trim();
+    }
+    if (key === 'file_sub') {
+      const mainSub = normalizeDigits(c.file_sub || '').trim();
+      if (mainSub) return mainSub;
+      const extras = getClientExtraSubfiles(c);
+      return extras.length ? normalizeDigits(extras.map((f) => f.file_number).join(' ')).trim() : '';
+    }
+    return normalizeDigits(c[key] || '').trim();
+  }
+
+  function sortClientsList(rows, sortState) {
+    if (!sortState || !sortState.key) return rows;
+    const { key, dir } = sortState;
+    const factor = dir === 'desc' ? -1 : 1;
+    const collator = new Intl.Collator('ar', { numeric: true, sensitivity: 'base' });
+    return [...rows].sort((a, b) => {
+      const va = getClientSortValue(a, key);
+      const vb = getClientSortValue(b, key);
+      if (!va && !vb) return Number(a.id || 0) - Number(b.id || 0);
+      if (!va) return 1;
+      if (!vb) return -1;
+      const cmp = collator.compare(va, vb);
+      if (cmp !== 0) return cmp * factor;
+      return Number(a.id || 0) - Number(b.id || 0);
+    });
+  }
+
   function getFilteredClients() {
     const fn = normalizeDigits(state.searchFilters.name).trim().toLowerCase();
     const ft = normalizeDigits(state.searchFilters.tax).trim().toLowerCase();
     const fa = normalizeDigits(state.searchFilters.activity).trim().toLowerCase();
     const ff = normalizeDigits(state.searchFilters.fileMain).trim().toLowerCase();
 
-    return state.clients.filter((c) => {
+    const matched = state.clients.filter((c) => {
       if (fn && !normalizeDigits(c.client_name).toLowerCase().includes(fn)) return false;
       if (ft && !normalizeDigits(c.tax_number).toLowerCase().includes(ft)) return false;
       if (fa && !normalizeDigits(c.activity).toLowerCase().includes(fa)) return false;
-      if (ff && !normalizeDigits(c.file_number).toLowerCase().includes(ff)) return false;
+      if (ff) {
+        const mainMatch = normalizeDigits(c.file_number).toLowerCase().includes(ff);
+        const subMatch = (c.files || []).some((f) => normalizeDigits(f.file_number).toLowerCase().includes(ff));
+        if (!mainMatch && !subMatch) return false;
+      }
       return true;
     });
+    return sortClientsList(matched, state.sort);
   }
 
   function visibleClientColumns() {
@@ -1288,7 +1347,7 @@
           <tr>
             <td>${i + 1}</td>
             <td class="clx-cell-name"><strong>${escapeHtml(c.client_name)}</strong></td>
-            ${showFile ? `<td dir="ltr">${escapeHtml(c.file_number)}</td><td dir="ltr">${escapeHtml(c.file_sub)}</td>` : ''}
+            ${showFile ? `<td dir="ltr">${escapeHtml(c.file_number)}</td><td dir="ltr">${formatClientSubfilesCell(c)}</td>` : ''}
             ${showTax ? `<td dir="ltr">${escapeHtml(c.tax_number)}</td>` : ''}
             ${showComm ? `<td dir="ltr">${escapeHtml(c.commercial_register)}</td>` : ''}
             ${showAct ? `<td>${escapeHtml(c.activity)}</td>` : ''}
@@ -1401,8 +1460,12 @@
 
         const onUp = (up) => {
           const dy = startY - up.clientY;
-          const shouldHide = dragging && (isInsideDrop(up.clientX, up.clientY) || dy > 45);
+          const wasDragging = dragging;
+          const shouldHide = wasDragging && (isInsideDrop(up.clientX, up.clientY) || dy > 45);
           cleanup();
+          if (wasDragging) {
+            state._suppressSortClickUntil = Date.now() + 250;
+          }
           if (shouldHide) {
             void hideColumnByKey(colKey, colLabel);
           }
@@ -1430,7 +1493,40 @@
       const lbl = activeLabel || (th && th.getAttribute('data-col-label')) || key;
       dropzone.classList.add('hidden');
       dropzone.classList.remove('drop-hover');
+      state._suppressSortClickUntil = Date.now() + 250;
       if (key) void hideColumnByKey(key, lbl);
+    });
+  }
+
+  function updateSortHeaderIndicators() {
+    document.querySelectorAll('.clx-th-sortable[data-sort-key]').forEach((th) => {
+      const key = th.getAttribute('data-sort-key');
+      const active = state.sort.key === key;
+      th.classList.toggle('clx-th-sorted', active);
+      const ind = th.querySelector('.clx-sort-ind');
+      if (ind) {
+        ind.textContent = active ? (state.sort.dir === 'asc' ? '▲' : '▼') : '⇅';
+      }
+    });
+  }
+
+  function setupSortableColumnHeaders() {
+    updateSortHeaderIndicators();
+    document.querySelectorAll('.clx-th-sortable[data-sort-key]').forEach((th) => {
+      th.addEventListener('click', () => {
+        if (Date.now() < (state._suppressSortClickUntil || 0)) return;
+        const key = th.getAttribute('data-sort-key');
+        if (!key) return;
+        if (state.sort.key !== key) {
+          state.sort = { key, dir: 'asc' };
+        } else if (state.sort.dir === 'asc') {
+          state.sort = { key, dir: 'desc' };
+        } else {
+          state.sort = { key: null, dir: 'asc' };
+        }
+        updateSortHeaderIndicators();
+        renderClientTableBodyOnly();
+      });
     });
   }
 
@@ -1514,18 +1610,18 @@
               <thead>
                 <tr>
                   <th ${rowSpanAttr}>م</th>
-                  <th ${rowSpanAttr} class="clx-cell-name">اسم العميل</th>
-                  ${showFile ? '<th colspan="2" class="clx-th-draggable" draggable="true" data-col-key="file" data-col-label="رقم الملف">رقم الملف</th>' : ''}
-                  ${showTax ? `<th ${rowSpanAttr} class="clx-th-draggable" draggable="true" data-col-key="tax_number" data-col-label="التسجيل الضريبي">التسجيل الضريبي</th>` : ''}
-                  ${showComm ? `<th ${rowSpanAttr} class="clx-th-draggable" draggable="true" data-col-key="commercial_register" data-col-label="السجل التجاري">السجل التجاري</th>` : ''}
-                  ${showAct ? `<th ${rowSpanAttr} class="clx-th-draggable" draggable="true" data-col-key="activity" data-col-label="النشاط">النشاط</th>` : ''}
-                  ${showPhone ? `<th ${rowSpanAttr} class="clx-th-draggable" draggable="true" data-col-key="phone" data-col-label="رقم التليفون">رقم التليفون</th>` : ''}
-                  ${showAddr ? `<th ${rowSpanAttr} class="clx-th-draggable" draggable="true" data-col-key="address" data-col-label="العنوان">العنوان</th>` : ''}
-                  ${showContact ? `<th ${rowSpanAttr} class="clx-th-draggable" draggable="true" data-col-key="contact_person" data-col-label="جهة الاتصال">جهة الاتصال</th>` : ''}
-                  ${visibleCustom.map((f) => `<th ${rowSpanAttr} class="clx-th-draggable" draggable="true" data-col-key="${escapeHtml(f.field_key)}" data-col-label="${escapeHtml(f.label)}">${escapeHtml(f.label)}</th>`).join('')}
+                  <th ${rowSpanAttr} class="clx-cell-name clx-th-sortable" data-sort-key="client_name">اسم العميل <span class="clx-sort-ind" aria-hidden="true"></span></th>
+                  ${showFile ? '<th colspan="2" class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="file" data-col-label="رقم الملف" data-sort-key="file_number">رقم الملف <span class="clx-sort-ind" aria-hidden="true"></span></th>' : ''}
+                  ${showTax ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="tax_number" data-col-label="التسجيل الضريبي" data-sort-key="tax_number">التسجيل الضريبي <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
+                  ${showComm ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="commercial_register" data-col-label="السجل التجاري" data-sort-key="commercial_register">السجل التجاري <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
+                  ${showAct ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="activity" data-col-label="النشاط" data-sort-key="activity">النشاط <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
+                  ${showPhone ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="phone" data-col-label="رقم التليفون" data-sort-key="phone">رقم التليفون <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
+                  ${showAddr ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="address" data-col-label="العنوان" data-sort-key="address">العنوان <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
+                  ${showContact ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="contact_person" data-col-label="جهة الاتصال" data-sort-key="contact_person">جهة الاتصال <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
+                  ${visibleCustom.map((f) => `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="${escapeHtml(f.field_key)}" data-col-label="${escapeHtml(f.label)}" data-sort-key="cf:${escapeHtml(f.field_key)}">${escapeHtml(f.label)} <span class="clx-sort-ind" aria-hidden="true"></span></th>`).join('')}
                   <th ${rowSpanAttr}>إجراءات</th>
                 </tr>
-                ${showFile ? `<tr><th>الرئيسي</th><th>الفرعي</th></tr>` : ''}
+                ${showFile ? `<tr><th class="clx-th-sortable" data-sort-key="file_number">الرئيسي <span class="clx-sort-ind" aria-hidden="true"></span></th><th class="clx-th-sortable" data-sort-key="file_sub">الفرعي <span class="clx-sort-ind" aria-hidden="true"></span></th></tr>` : ''}
               </thead>
               <tbody id="clients-tbody"></tbody>
             </table>
@@ -1534,6 +1630,7 @@
 
       renderClientTableBodyOnly();
       setupDraggableColumnHeaders();
+      setupSortableColumnHeaders();
 
       document.getElementById('toggle-client-search-btn').onclick = () => {
         state.searchOpen = !state.searchOpen;
@@ -1924,8 +2021,13 @@
         const res = await callBackend(existing ? 'update_client' : 'add_client', payload);
         if (res.ok) {
           closeModal();
-          showToast('تم حفظ العميل بنجاح.');
-          if (existing) void openClientWorkspace(c.id); else void renderWorkspace();
+          if (res.merged_as_subfile) {
+            showToast(res.message || 'الرقم الضريبي مسجّل مسبقًا — تمت إضافة الملف كملف فرعي ضمن ملفات العميل.');
+            void renderWorkspace();
+          } else {
+            showToast('تم حفظ العميل بنجاح.');
+            if (existing) void openClientWorkspace(c.id); else void renderWorkspace();
+          }
         } else {
           showToast(res.error || 'تعذر الحفظ.');
         }
@@ -2042,6 +2144,34 @@
       </div>
       <div class="clx-panel">
         <div class="clx-toolbar">
+          <h3 style="margin:0;">ملفات العميل (الرئيسي والفرعية)</h3>
+          <div class="clx-toolbar-group">
+            ${canAdd ? '<button type="button" class="clx-btn clx-btn-primary" id="add-subfile-btn">+ إضافة ملف فرعي</button>' : ''}
+          </div>
+        </div>
+        <div class="clx-table-wrap">
+          <table class="clx-table clx-table-grid">
+            <thead><tr><th>النوع</th><th>رقم الملف</th><th>الفرعي</th><th>الوصف</th><th>الحالة</th>${canEdit ? '<th>إجراء</th>' : ''}</tr></thead>
+            <tbody>
+              ${(client.files || []).length === 0 ? `<tr><td colspan="${canEdit ? 6 : 5}" style="text-align:center;padding:14px;">لا توجد ملفات مسجلة.</td></tr>` :
+                (client.files || []).map((f) => {
+                  const isPrim = Number(f.is_primary) === 1;
+                  const isHid = Number(f.is_hidden) === 1;
+                  return `<tr>
+                    <td><span class="clx-badge ${isPrim ? 'clx-badge-cyan' : 'clx-badge-amber'}">${isPrim ? 'رئيسي' : 'فرعي'}</span></td>
+                    <td dir="ltr"><strong>${escapeHtml(f.file_number)}</strong></td>
+                    <td dir="ltr">${escapeHtml(f.file_sub || '—')}</td>
+                    <td>${escapeHtml(f.label || (isPrim ? 'الملف الأساسي' : 'ملف فرعي'))}</td>
+                    <td>${isHid ? '<span class="clx-badge clx-badge-rose">مخفي</span>' : '<span class="clx-badge clx-badge-emerald">ظاهر</span>'}</td>
+                    ${canEdit ? `<td>${isPrim ? '—' : `<button type="button" class="clx-btn clx-btn-secondary toggle-sf-btn" data-fid="${f.id}" data-hid="${isHid ? 0 : 1}">${isHid ? 'إظهار' : 'إخفاء'}</button>`}</td>` : ''}
+                  </tr>`;
+                }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="clx-panel">
+        <div class="clx-toolbar">
           <h3 style="margin:0;">المجلدات الرئيسية</h3>
           <div class="clx-toolbar-group">
             ${canAdd ? '<button type="button" class="clx-btn clx-btn-primary" id="new-folder-btn">+ مجلد رئيسي</button>' : ''}
@@ -2058,6 +2188,41 @@
 
     document.getElementById('back-to-clients').onclick = () => renderWorkspace();
     document.getElementById('open-portals-btn').onclick = () => openPortalsView(client);
+    const addSfBtn = document.getElementById('add-subfile-btn');
+    if (addSfBtn) {
+      addSfBtn.onclick = () => {
+        openModal('إضافة ملف فرعي للعميل', `
+          <div class="clx-form-grid">
+            <div class="clx-field"><label>رقم الملف</label><input id="sf-num" class="clx-input" dir="ltr" placeholder="رقم الملف الجديد..." /></div>
+            <div class="clx-field"><label>الفرعي (اختياري)</label><input id="sf-sub" class="clx-input" dir="ltr" placeholder="رقم فرعي إن وجد..." /></div>
+            <div class="clx-field clx-col-span-2"><label>الوصف / التسمية</label><input id="sf-lbl" class="clx-input" placeholder="مثال: فرع الإسكندرية / نشاط إضافي..." /></div>
+          </div>
+          <div class="clx-modal-footer"><button type="button" class="clx-btn clx-btn-primary" id="sf-save-btn">حفظ الملف الفرعي</button></div>
+        `, () => {
+          document.getElementById('sf-save-btn').onclick = async () => {
+            const res = await callBackend('add_client_file', {
+              client_id: clientId,
+              file_number: document.getElementById('sf-num').value,
+              file_sub: document.getElementById('sf-sub').value,
+              label: document.getElementById('sf-lbl').value,
+            });
+            if (res && res.ok) {
+              closeModal();
+              showToast('تمت إضافة الملف الفرعي بنجاح.');
+              void openClientWorkspace(clientId);
+            } else {
+              showToast((res && res.error) || 'تعذر إضافة الملف الفرعي.');
+            }
+          };
+        });
+      };
+    }
+    document.querySelectorAll('.toggle-sf-btn').forEach((b) => {
+      b.onclick = async () => {
+        await callBackend('toggle_file_hidden', { file_id: Number(b.getAttribute('data-fid')), hidden: b.getAttribute('data-hid') === '1' });
+        void openClientWorkspace(clientId);
+      };
+    });
     const clUpBtn = document.getElementById('client-upload-doc-btn');
     if (clUpBtn) {
       clUpBtn.onclick = () => openUploadDocumentModal(client, folders, 0, () => openClientWorkspace(clientId));

@@ -714,9 +714,37 @@ button, input, select, textarea {
 }
 
 .clx-th-draggable {
-  cursor: grab !important;
+  cursor: pointer !important;
   position: relative;
   transition: background 0.15s ease;
+}
+
+.clx-th-sortable {
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.clx-th-sortable:hover {
+  background: var(--clx-cyan-soft) !important;
+}
+
+.clx-th-sorted {
+  color: var(--clx-cyan-strong) !important;
+  background: var(--clx-cyan-soft) !important;
+}
+
+.clx-sort-ind {
+  display: inline-block;
+  margin-right: 4px;
+  font-size: 10px;
+  opacity: 0.42;
+  vertical-align: middle;
+}
+
+.clx-th-sorted .clx-sort-ind {
+  opacity: 1;
+  color: var(--clx-cyan-strong);
 }
 
 .clx-th-draggable:hover {
@@ -725,6 +753,25 @@ button, input, select, textarea {
 
 .clx-th-draggable:active {
   cursor: grabbing !important;
+}
+
+.clx-subfile-list {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.clx-subfile-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--clx-cyan-soft);
+  color: var(--clx-cyan-strong);
+  border: 1px solid rgba(14, 165, 233, 0.28);
 }
 
 .clx-floating-drag-ghost {

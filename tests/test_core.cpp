@@ -149,7 +149,7 @@ void test_sql_compat_and_tax_validation() {
 }
 
 void test_xlsx_compat() {
-  // 1. Template .xlsx roundtrip via parse_xlsx_bytes
+  // 1. Template .xlsx roundtrip via parse_xlsx_bytes (7 client cols + 12 portal cols = 19 cols)
   auto tpl = xlsx_compat::generate_clients_template_xlsx_bytes();
   assert(tpl.size() > 200);
   assert(tpl[0] == 'P' && tpl[1] == 'K');
@@ -157,7 +157,7 @@ void test_xlsx_compat() {
   std::string err;
   assert(xlsx_compat::parse_xlsx_bytes(tpl, parsed, err));
   assert(parsed.size() == 1);
-  assert(parsed[0].size() == 7);
+  assert(parsed[0].size() == 19);
   assert(parsed[0][0] == "اسم العميل");
   assert(parsed[0][1] == "رقم الملف");
   assert(parsed[0][2] == "رقم التسجيل");
@@ -165,6 +165,18 @@ void test_xlsx_compat() {
   assert(parsed[0][4] == "العنوان");
   assert(parsed[0][5] == "النشاط");
   assert(parsed[0][6] == "رقم التليفون");
+  assert(parsed[0][7] == "اسم مستخدم الضرائب العامة");
+  assert(parsed[0][8] == "كلمة سر الضرائب العامة");
+  assert(parsed[0][9] == "بريد الضرائب العامة");
+  assert(parsed[0][10] == "كلمة سر بريد الضرائب العامة");
+  assert(parsed[0][11] == "اسم مستخدم الساب");
+  assert(parsed[0][12] == "كلمة سر الساب");
+  assert(parsed[0][13] == "بريد الساب");
+  assert(parsed[0][14] == "كلمة سر بريد الساب");
+  assert(parsed[0][15] == "اسم مستخدم الفاتورة الإلكترونية");
+  assert(parsed[0][16] == "كلمة سر الفاتورة الإلكترونية");
+  assert(parsed[0][17] == "بريد الفاتورة الإلكترونية");
+  assert(parsed[0][18] == "كلمة سر بريد الفاتورة الإلكترونية");
 
   auto col_map = xlsx_compat::detect_client_sheet_columns(parsed[0]);
   assert(col_map.has_header == true);
@@ -175,8 +187,20 @@ void test_xlsx_compat() {
   assert(col_map.address == 4);
   assert(col_map.activity == 5);
   assert(col_map.phone == 6);
+  assert(col_map.tax_portal.user == 7);
+  assert(col_map.tax_portal.password == 8);
+  assert(col_map.tax_portal.email == 9);
+  assert(col_map.tax_portal.email_password == 10);
+  assert(col_map.sab_portal.user == 11);
+  assert(col_map.sab_portal.password == 12);
+  assert(col_map.sab_portal.email == 13);
+  assert(col_map.sab_portal.email_password == 14);
+  assert(col_map.einvoice_portal.user == 15);
+  assert(col_map.einvoice_portal.password == 16);
+  assert(col_map.einvoice_portal.email == 17);
+  assert(col_map.einvoice_portal.email_password == 18);
 
-  // 2. Full client export .xlsx roundtrip + XML escaping
+  // 2. Full client + portals export .xlsx roundtrip + XML escaping
   assert(xlsx_compat::xml_escape("A & B <C> \"D\" 'E'") == "A &amp; B &lt;C&gt; &quot;D&quot; &apos;E&apos;");
   xlsx_compat::ImportedClientRow row1;
   row1.client_name = "شركة الأمل & النجاح";
@@ -189,11 +213,15 @@ void test_xlsx_compat() {
   row1.phone = "01234567890";
   row1.contact_person = "أحمد علي";
   row1.notes = "ملحوظة <هامة>";
+  row1.tax_portal = {"tax_u1", "TaxP@ss1", "tax1@gmail.com", "MailP@ss1"};
+  row1.sab_portal = {"sab_u1", "SabP@ss1", "sab1@gmail.com", "SabMail1"};
+  row1.einvoice_portal = {"einv_u1", "EinvP@ss1", "einv1@gmail.com", "EinvMail1"};
   auto exp_xlsx = xlsx_compat::generate_clients_xlsx_bytes({row1});
   assert(exp_xlsx.size() > 300);
   std::vector<std::vector<std::string>> exp_parsed;
   assert(xlsx_compat::parse_xlsx_bytes(exp_xlsx, exp_parsed, err));
   assert(exp_parsed.size() == 2);
+  assert(exp_parsed[0].size() == 22);
   assert(exp_parsed[0][0] == "اسم العميل");
   assert(exp_parsed[0][2] == "الفرعي");
   assert(exp_parsed[1][0] == "شركة الأمل & النجاح");
@@ -201,6 +229,18 @@ void test_xlsx_compat() {
   assert(exp_parsed[1][2] == "1");
   assert(exp_parsed[1][3] == "987654321");
   assert(exp_parsed[1][9] == "ملحوظة <هامة>");
+
+  auto exp_map = xlsx_compat::detect_client_sheet_columns(exp_parsed[0]);
+  auto exp_roundtrip = xlsx_compat::map_client_row(exp_parsed[1], exp_map);
+  assert(exp_roundtrip.tax_portal.portal_user == "tax_u1");
+  assert(exp_roundtrip.tax_portal.portal_password == "TaxP@ss1");
+  assert(exp_roundtrip.tax_portal.gmail_email == "tax1@gmail.com");
+  assert(exp_roundtrip.tax_portal.gmail_password == "MailP@ss1");
+  assert(exp_roundtrip.sab_portal.portal_user == "sab_u1");
+  assert(exp_roundtrip.sab_portal.gmail_password == "SabMail1");
+  assert(exp_roundtrip.einvoice_portal.portal_user == "einv_u1");
+  assert(exp_roundtrip.einvoice_portal.gmail_email == "einv1@gmail.com");
+  assert(exp_roundtrip.einvoice_portal.gmail_password == "EinvMail1");
 
   // 3. CSV semicolon Arabic row + shorthand file/sub
   std::string csv =
