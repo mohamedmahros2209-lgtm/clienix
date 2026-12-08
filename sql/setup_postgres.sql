@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS clients (
     file_number TEXT NOT NULL,
     file_sub TEXT NOT NULL DEFAULT '',
     tax_number TEXT NOT NULL,
-    commercial_register TEXT NOT NULL,
+    commercial_register TEXT NOT NULL DEFAULT '',
+    national_id TEXT NOT NULL DEFAULT '',
     activity TEXT NOT NULL DEFAULT '',
     phone TEXT NOT NULL DEFAULT '',
     contact_person TEXT NOT NULL DEFAULT '',
@@ -198,6 +199,8 @@ CREATE TABLE IF NOT EXISTS user_presence (
 );
 
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT '';
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE clients ALTER COLUMN commercial_register SET DEFAULT '';
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS doc_date TEXT NOT NULL DEFAULT '';
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT '';

@@ -102,7 +102,7 @@ public:
   JsonValue add_folder(int64_t client_id, int64_t parent_id, int64_t file_id, const std::string& name, const std::string& actor_username);
   JsonValue rename_folder(int64_t folder_id, const std::string& new_name, const std::string& actor_username);
   JsonValue delete_folder(int64_t folder_id, const std::string& actor_username);
-  JsonValue restore_default_folders(int64_t client_id, const std::string& actor_username);
+  JsonValue restore_default_folders(int64_t client_id, int64_t file_id, const std::string& actor_username);
 
   // Documents & 90-Day Recycle Bin
   JsonValue list_folder_documents(int64_t client_id, int64_t folder_id);
@@ -172,6 +172,7 @@ private:
   void load_office_config();
   bool save_office_config() const;
   bool ensure_schema(std::string& err_out);
+  void ensure_file_default_folders(int64_t client_id, int64_t file_id, bool is_primary_file);
   void ensure_client_default_folders(int64_t client_id, bool is_vat, bool is_withholding);
   int64_t get_or_create_folder(int64_t client_id, int64_t parent_id, int64_t file_id, const std::string& name);
   void bump_sync();

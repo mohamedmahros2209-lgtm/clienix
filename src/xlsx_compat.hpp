@@ -741,6 +741,7 @@ struct ImportedClientRow {
   std::string file_sub;
   std::string tax_number;
   std::string commercial_register;
+  std::string national_id;
   std::string address;
   std::string activity;
   std::string phone;
@@ -854,17 +855,18 @@ inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<Import
     "<col min=\"3\" max=\"3\" width=\"14\" customWidth=\"1\"/>"
     "<col min=\"4\" max=\"4\" width=\"18\" customWidth=\"1\"/>"
     "<col min=\"5\" max=\"5\" width=\"18\" customWidth=\"1\"/>"
-    "<col min=\"6\" max=\"6\" width=\"28\" customWidth=\"1\"/>"
-    "<col min=\"7\" max=\"7\" width=\"22\" customWidth=\"1\"/>"
-    "<col min=\"8\" max=\"8\" width=\"18\" customWidth=\"1\"/>"
-    "<col min=\"9\" max=\"9\" width=\"20\" customWidth=\"1\"/>"
-    "<col min=\"10\" max=\"10\" width=\"26\" customWidth=\"1\"/>"
-    "<col min=\"11\" max=\"22\" width=\"26\" customWidth=\"1\"/>"
+    "<col min=\"6\" max=\"6\" width=\"20\" customWidth=\"1\"/>"
+    "<col min=\"7\" max=\"7\" width=\"28\" customWidth=\"1\"/>"
+    "<col min=\"8\" max=\"8\" width=\"22\" customWidth=\"1\"/>"
+    "<col min=\"9\" max=\"9\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"10\" max=\"10\" width=\"20\" customWidth=\"1\"/>"
+    "<col min=\"11\" max=\"11\" width=\"26\" customWidth=\"1\"/>"
+    "<col min=\"12\" max=\"23\" width=\"26\" customWidth=\"1\"/>"
     "</cols>"
     "<sheetData>";
 
   const std::vector<std::string> headers = {
-    "اسم العميل", "رقم الملف", "الفرعي", "رقم التسجيل", "رقم السجل",
+    "اسم العميل", "رقم الملف", "الفرعي", "رقم التسجيل", "رقم السجل", "الرقم القومي",
     "العنوان", "النشاط", "رقم التليفون", "المسؤول", "ملاحظات",
     "اسم مستخدم الضرائب العامة", "كلمة سر الضرائب العامة", "بريد الضرائب العامة", "كلمة سر بريد الضرائب العامة",
     "اسم مستخدم الساب", "كلمة سر الساب", "بريد الساب", "كلمة سر بريد الساب",
@@ -872,9 +874,9 @@ inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<Import
   };
 
   auto header_style_for = [](int c) -> const char* {
-    if (c < 10) return "1";
-    if (c < 14) return "3";
-    if (c < 18) return "4";
+    if (c < 11) return "1";
+    if (c < 15) return "3";
+    if (c < 19) return "4";
     return "5";
   };
 
@@ -887,7 +889,7 @@ inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<Import
   int rnum = 2;
   for (const auto& cl : rows) {
     const std::vector<std::string> vals = {
-      cl.client_name, cl.file_number, cl.file_sub, cl.tax_number, cl.commercial_register,
+      cl.client_name, cl.file_number, cl.file_sub, cl.tax_number, cl.commercial_register, cl.national_id,
       cl.address, cl.activity, cl.phone, cl.contact_person, cl.notes,
       cl.tax_portal.portal_user, cl.tax_portal.portal_password, cl.tax_portal.gmail_email, cl.tax_portal.gmail_password,
       cl.sab_portal.portal_user, cl.sab_portal.portal_password, cl.sab_portal.gmail_email, cl.sab_portal.gmail_password,
@@ -945,18 +947,18 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
 
   const std::string styles = build_clients_workbook_styles_xml();
 
-  // 7 core client columns + 12 electronic portal columns (General Tax, SAB, E-Invoice)
+  // 8 core client columns + 12 electronic portal columns (General Tax, SAB, E-Invoice)
   const std::vector<std::string> headers = {
-    "اسم العميل", "رقم الملف", "رقم التسجيل", "رقم السجل", "العنوان", "النشاط", "رقم التليفون",
+    "اسم العميل", "رقم الملف", "رقم التسجيل", "رقم السجل", "الرقم القومي", "العنوان", "النشاط", "رقم التليفون",
     "اسم مستخدم الضرائب العامة", "كلمة سر الضرائب العامة", "بريد الضرائب العامة", "كلمة سر بريد الضرائب العامة",
     "اسم مستخدم الساب", "كلمة سر الساب", "بريد الساب", "كلمة سر بريد الساب",
     "اسم مستخدم الفاتورة الإلكترونية", "كلمة سر الفاتورة الإلكترونية", "بريد الفاتورة الإلكترونية", "كلمة سر بريد الفاتورة الإلكترونية"
   };
 
   auto header_style_for = [](int c) -> const char* {
-    if (c < 7) return "1";
-    if (c < 11) return "3";
-    if (c < 15) return "4";
+    if (c < 8) return "1";
+    if (c < 12) return "3";
+    if (c < 16) return "4";
     return "5";
   };
 
@@ -969,10 +971,11 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
     "<col min=\"2\" max=\"2\" width=\"16\" customWidth=\"1\"/>"
     "<col min=\"3\" max=\"3\" width=\"18\" customWidth=\"1\"/>"
     "<col min=\"4\" max=\"4\" width=\"18\" customWidth=\"1\"/>"
-    "<col min=\"5\" max=\"5\" width=\"28\" customWidth=\"1\"/>"
-    "<col min=\"6\" max=\"6\" width=\"22\" customWidth=\"1\"/>"
-    "<col min=\"7\" max=\"7\" width=\"18\" customWidth=\"1\"/>"
-    "<col min=\"8\" max=\"19\" width=\"26\" customWidth=\"1\"/>"
+    "<col min=\"5\" max=\"5\" width=\"20\" customWidth=\"1\"/>"
+    "<col min=\"6\" max=\"6\" width=\"28\" customWidth=\"1\"/>"
+    "<col min=\"7\" max=\"7\" width=\"22\" customWidth=\"1\"/>"
+    "<col min=\"8\" max=\"8\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"9\" max=\"20\" width=\"26\" customWidth=\"1\"/>"
     "</cols>"
     "<sheetData>"
     "<row r=\"1\" ht=\"26\" customHeight=\"1\">";
@@ -1009,6 +1012,7 @@ struct ClientSheetColumnMap {
   int file_sub = -1;
   int tax = 2;
   int comm = 3;
+  int national_id = -1;
   int address = 4;
   int activity = 5;
   int phone = 6;
@@ -1032,7 +1036,7 @@ inline ClientSheetColumnMap detect_client_sheet_columns(const std::vector<std::s
 
   int matched = 0;
   ClientSheetColumnMap det;
-  det.name = det.file = det.file_sub = det.tax = det.comm = det.address = det.activity = det.phone = det.contact = det.notes = -1;
+  det.name = det.file = det.file_sub = det.tax = det.comm = det.national_id = det.address = det.activity = det.phone = det.contact = det.notes = -1;
   for (int i = 0; i < static_cast<int>(header.size()); ++i) {
     const std::string& h = header[static_cast<size_t>(i)];
 
@@ -1079,6 +1083,7 @@ inline ClientSheetColumnMap detect_client_sheet_columns(const std::vector<std::s
     else if (det.file < 0 && match_any(h, {"رقم الملف", "الملف", "file_number", "file"})) { det.file = i; ++matched; }
     else if (det.tax < 0 && match_any(h, {"رقم التسجيل", "التسجيل الضريبي", "الضريبي", "tax"})) { det.tax = i; ++matched; }
     else if (det.comm < 0 && match_any(h, {"رقم السجل", "السجل التجاري", "السجل", "commercial"})) { det.comm = i; ++matched; }
+    else if (det.national_id < 0 && match_any(h, {"الرقم القومي", "الرقم القومى", "رقم قومي", "رقم قومى", "قومي", "قومى", "national_id", "national id"})) { det.national_id = i; ++matched; }
     else if (det.address < 0 && match_any(h, {"العنوان", "address"})) { det.address = i; ++matched; }
     else if (det.activity < 0 && match_any(h, {"النشاط", "activity"})) { det.activity = i; ++matched; }
     else if (det.phone < 0 && match_any(h, {"التليفون", "الهاتف", "الموبايل", "phone"})) { det.phone = i; ++matched; }
@@ -1103,6 +1108,7 @@ inline ImportedClientRow map_client_row(const std::vector<std::string>& cols, co
   r.file_sub = get(m.file_sub);
   r.tax_number = get(m.tax);
   r.commercial_register = get(m.comm);
+  r.national_id = get(m.national_id);
   r.address = get(m.address);
   r.activity = get(m.activity);
   r.phone = get(m.phone);

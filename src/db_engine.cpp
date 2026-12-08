@@ -653,6 +653,8 @@ bool DbEngine::ensure_schema(std::string& err_out) {
   if (is_pg()) {
     const char* pg_migs[] = {
       "ALTER TABLE clients ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE clients ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE clients ALTER COLUMN commercial_register SET DEFAULT ''",
       "ALTER TABLE documents ADD COLUMN IF NOT EXISTS doc_date TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT ''",
@@ -679,6 +681,7 @@ bool DbEngine::ensure_schema(std::string& err_out) {
   } else {
     std::string ignore_err;
     exec_sql("ALTER TABLE clients ADD COLUMN address TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
+    exec_sql("ALTER TABLE clients ADD COLUMN national_id TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN doc_date TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
@@ -709,7 +712,8 @@ bool DbEngine::ensure_schema(std::string& err_out) {
             "file_number TEXT NOT NULL,"
             "file_sub TEXT NOT NULL DEFAULT '',"
             "tax_number TEXT NOT NULL,"
-            "commercial_register TEXT NOT NULL,"
+            "commercial_register TEXT NOT NULL DEFAULT '',"
+            "national_id TEXT NOT NULL DEFAULT '',"
             "activity TEXT NOT NULL DEFAULT '',"
             "phone TEXT NOT NULL DEFAULT '',"
             "contact_person TEXT NOT NULL DEFAULT '',"
@@ -721,8 +725,8 @@ bool DbEngine::ensure_schema(std::string& err_out) {
             "display_order INTEGER NOT NULL DEFAULT 0,"
             "created_at TEXT DEFAULT CURRENT_TIMESTAMP)", {}, &ignore_err);
           mig_ok = mig_ok && exec_sql(
-            "INSERT INTO clients__new (id, client_name, file_number, file_sub, tax_number, commercial_register, activity, phone, contact_person, address, notes, archived, is_vat, is_withholding, display_order, created_at) "
-            "SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, activity, phone, contact_person, address, notes, archived, is_vat, is_withholding, display_order, created_at FROM clients",
+            "INSERT INTO clients__new (id, client_name, file_number, file_sub, tax_number, commercial_register, national_id, activity, phone, contact_person, address, notes, archived, is_vat, is_withholding, display_order, created_at) "
+            "SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, ''), activity, phone, contact_person, address, notes, archived, is_vat, is_withholding, display_order, created_at FROM clients",
             {}, &ignore_err);
           mig_ok = mig_ok && exec_sql("DROP TABLE clients", {}, &ignore_err);
           mig_ok = mig_ok && exec_sql("ALTER TABLE clients__new RENAME TO clients", {}, &ignore_err);
@@ -757,6 +761,18 @@ bool DbEngine::ensure_schema(std::string& err_out) {
     if (!exec_sql(idx_stmt, {}, &err_out)) {
       if (is_pg()) exec_sql("SELECT pg_advisory_unlock(72109481)");
       return false;
+    }
+  }
+  // Upgrade legacy sub-files that only had a single placeholder folder so every file has full default folder hierarchy
+  {
+    auto legacy_subs = query_rows(
+      "SELECT cf.client_id, cf.id AS file_id FROM client_files cf "
+      "WHERE cf.is_primary = 0 AND NOT EXISTS ("
+      "  SELECT 1 FROM folders f WHERE f.client_id = cf.client_id AND COALESCE(f.file_id, 0) = cf.id "
+      "  AND f.folder_name NOT LIKE 'ملف %' AND f.folder_name <> 'مستندات الملف'"
+      ")");
+    for (const auto& r : legacy_subs) {
+      ensure_file_default_folders(r.at("client_id").as_int(0), r.at("file_id").as_int(0), false);
     }
   }
   purge_expired_trash();
@@ -1111,22 +1127,28 @@ int64_t DbEngine::get_or_create_folder(int64_t client_id, int64_t parent_id, int
      DbParam::from_text(name)});
 }
 
-void DbEngine::ensure_client_default_folders(int64_t client_id, bool /*is_vat*/, bool /*is_withholding*/) {
-  auto cf = query_rows("SELECT id FROM client_files WHERE client_id = ? ORDER BY is_primary DESC, sort_order ASC, id ASC LIMIT 1",
-                       {DbParam::from_int(client_id)});
-  int64_t primary_fid = cf.empty() ? 0 : cf[0]["id"].as_int(0);
-
-  // Creates the folder unless it (or its legacy name) already exists under the same parent.
+void DbEngine::ensure_file_default_folders(int64_t client_id, int64_t file_id, bool is_primary_file) {
   auto ensure = [&](int64_t parent_id, const std::string& name, const std::string& legacy_name) -> int64_t {
-    if (!legacy_name.empty()) {
-      auto ex = query_rows(
-        "SELECT id FROM folders WHERE client_id = ? AND folder_name = ? AND " +
-          std::string(parent_id > 0 ? "parent_id = ?" : "parent_id IS NULL"),
-        parent_id > 0 ? std::vector<DbParam>{DbParam::from_int(client_id), DbParam::from_text(legacy_name), DbParam::from_int(parent_id)}
-                      : std::vector<DbParam>{DbParam::from_int(client_id), DbParam::from_text(legacy_name)});
-      if (!ex.empty()) return ex[0]["id"].as_int(0);
-    }
-    return get_or_create_folder(client_id, parent_id, primary_fid, name);
+    auto find_existing = [&](const std::string& fname) -> int64_t {
+      if (fname.empty()) return 0;
+      std::string sql = "SELECT id FROM folders WHERE client_id = ? AND folder_name = ? AND ";
+      sql += (parent_id > 0) ? "parent_id = ? " : "parent_id IS NULL ";
+      if (is_primary_file && file_id > 0) {
+        sql += "AND (COALESCE(file_id, 0) = ? OR COALESCE(file_id, 0) = 0)";
+      } else {
+        sql += "AND COALESCE(file_id, 0) = ?";
+      }
+      sql += " ORDER BY id ASC LIMIT 1";
+      std::vector<DbParam> params = {DbParam::from_int(client_id), DbParam::from_text(fname)};
+      if (parent_id > 0) params.push_back(DbParam::from_int(parent_id));
+      params.push_back(DbParam::from_int(file_id));
+      auto ex = query_rows(sql, params);
+      return ex.empty() ? 0 : ex[0]["id"].as_int(0);
+    };
+
+    if (int64_t existing = find_existing(name); existing > 0) return existing;
+    if (int64_t leg = find_existing(legacy_name); leg > 0) return leg;
+    return get_or_create_folder(client_id, parent_id, file_id, name);
   };
 
   int64_t tax_id = ensure(0, "الضرائب", "");
@@ -1149,13 +1171,27 @@ void DbEngine::ensure_client_default_folders(int64_t client_id, bool /*is_vat*/,
   }
 }
 
+void DbEngine::ensure_client_default_folders(int64_t client_id, bool /*is_vat*/, bool /*is_withholding*/) {
+  auto cfs = query_rows("SELECT id, is_primary FROM client_files WHERE client_id = ? ORDER BY is_primary DESC, sort_order ASC, id ASC",
+                        {DbParam::from_int(client_id)});
+  if (cfs.empty()) {
+    ensure_file_default_folders(client_id, 0, true);
+    return;
+  }
+  for (size_t i = 0; i < cfs.size(); ++i) {
+    int64_t fid = cfs[i]["id"].as_int(0);
+    bool is_prim = (cfs[i]["is_primary"].as_int(0) != 0) || (i == 0);
+    ensure_file_default_folders(client_id, fid, is_prim);
+  }
+}
+
 JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_username) {
   auto urows = query_rows("SELECT id, role, client_scope FROM users WHERE username = ?", {DbParam::from_text(actor_username)});
   bool restricted = (!urows.empty() && urows[0]["role"].as_string() != "admin" && urows[0]["client_scope"].as_string() == "selected");
   int64_t uid = urows.empty() ? 0 : urows[0]["id"].as_int(0);
 
   std::string sql =
-    "SELECT c.id, c.client_name, c.file_number, c.file_sub, c.tax_number, c.commercial_register, "
+    "SELECT c.id, c.client_name, c.file_number, c.file_sub, c.tax_number, c.commercial_register, COALESCE(c.national_id, '') AS national_id, "
     "c.activity, c.phone, c.contact_person, c.address, c.notes, c.archived, c.is_vat, c.is_withholding, c.display_order, "
     "(SELECT COUNT(*) FROM documents d WHERE d.client_id = c.id AND COALESCE(d.is_deleted, 0) = 0) AS docs_count, "
     "(SELECT COUNT(*) FROM reminders r WHERE r.client_id = c.id AND r.done = 0) AS open_reminders "
@@ -1245,9 +1281,10 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
   std::string file_sub = sql_compat::normalize_digits(trim_str(payload.get("file_sub").as_string()));
   std::string tax_raw = payload.get("tax_number").as_string();
   std::string comm = sql_compat::normalize_digits(trim_str(payload.get("commercial_register").as_string()));
+  std::string nat_id = sql_compat::normalize_digits(trim_str(payload.get("national_id").as_string()));
 
-  if (name.empty() || file_no.empty() || comm.empty()) {
-    return make_error("يرجى إدخال اسم العميل ورقم الملف والسجل التجاري.");
+  if (name.empty() || file_no.empty()) {
+    return make_error("يرجى إدخال اسم العميل ورقم الملف.");
   }
   std::string tax, tax_err;
   if (!sql_compat::validate_tax_number(tax_raw, tax, tax_err)) {
@@ -1256,7 +1293,7 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
 
   // File numbers may repeat across different clients; only tax_number is unique per client.
   // If tax_number already exists, attach additional file numbers as sub-files under that existing client.
-  auto same_tax = query_rows("SELECT id, client_name, file_number, file_sub FROM clients WHERE tax_number = ? ORDER BY id ASC LIMIT 1",
+  auto same_tax = query_rows("SELECT id, client_name, file_number, file_sub, COALESCE(national_id, '') AS national_id FROM clients WHERE tax_number = ? ORDER BY id ASC LIMIT 1",
                              {DbParam::from_text(tax)});
   if (!same_tax.empty()) {
     int64_t existing_cid = same_tax[0]["id"].as_int(0);
@@ -1267,6 +1304,9 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
     if (!same_client_file.empty() ||
         (same_tax[0]["file_number"].as_string() == file_no && same_tax[0]["file_sub"].as_string() == file_sub)) {
       return make_error("رقم التسجيل الضريبي مسجّل مسبقًا للعميل «" + existing_name + "» بنفس رقم الملف.");
+    }
+    if (!nat_id.empty() && same_tax[0]["national_id"].as_string().empty()) {
+      exec_sql("UPDATE clients SET national_id = ? WHERE id = ?", {DbParam::from_text(nat_id), DbParam::from_int(existing_cid)});
     }
     auto ord_rows = query_rows("SELECT COALESCE(MAX(sort_order), 0) + 1 AS nxt FROM client_files WHERE client_id = ?",
                                {DbParam::from_int(existing_cid)});
@@ -1283,8 +1323,7 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
       &ferr);
     if (fid <= 0) return make_error(ferr.empty() ? "تعذر إضافة الملف الفرعي." : ferr);
 
-    std::string folder_lbl = "ملف " + file_no + (file_sub.empty() ? "" : "/" + file_sub);
-    get_or_create_folder(existing_cid, 0, fid, folder_lbl);
+    ensure_file_default_folders(existing_cid, fid, false);
     log_action(actor_username, "إضافة ملف فرعي بنفس الرقم الضريبي", existing_name + " <- " + file_no);
     bump_sync();
 
@@ -1293,7 +1332,7 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
     res["file_id"] = fid;
     res["merged_as_subfile"] = true;
     res["existing_client_name"] = existing_name;
-    res["message"] = "الرقم الضريبي مسجّل للعميل «" + existing_name + "» — تم الإبقاء على الملف الرئيسي وإضافة الملف (" + file_no + ") كملف فرعي ضمن ملفاته.";
+    res["message"] = "الرقم الضريبي مسجّل للعميل «" + existing_name + "» — تم الإبقاء على الملف الرئيسي وإضافة الملف (" + file_no + ") كملف فرعي بمجلداته الكاملة.";
     return res;
   }
 
@@ -1304,10 +1343,10 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
 
   std::string err;
   int64_t cid = insert_returning_id(
-    "INSERT INTO clients (client_name, file_number, file_sub, tax_number, commercial_register, activity, phone, contact_person, address, notes, is_vat, is_withholding, display_order) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO clients (client_name, file_number, file_sub, tax_number, commercial_register, national_id, activity, phone, contact_person, address, notes, is_vat, is_withholding, display_order) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     {DbParam::from_text(name), DbParam::from_text(file_no), DbParam::from_text(file_sub),
-     DbParam::from_text(tax), DbParam::from_text(comm),
+     DbParam::from_text(tax), DbParam::from_text(comm), DbParam::from_text(nat_id),
      DbParam::from_text(trim_str(payload.get("activity").as_string())),
      DbParam::from_text(sql_compat::normalize_digits(trim_str(payload.get("phone").as_string()))),
      DbParam::from_text(trim_str(payload.get("contact_person").as_string())),
@@ -1349,9 +1388,10 @@ JsonValue DbEngine::update_client(int64_t client_id, const JsonValue& payload, c
   std::string file_sub = sql_compat::normalize_digits(trim_str(payload.get("file_sub").as_string()));
   std::string tax_raw = payload.get("tax_number").as_string();
   std::string comm = sql_compat::normalize_digits(trim_str(payload.get("commercial_register").as_string()));
+  std::string nat_id = sql_compat::normalize_digits(trim_str(payload.get("national_id").as_string()));
 
-  if (name.empty() || file_no.empty() || comm.empty()) {
-    return make_error("يرجى إدخال جميع الحقول المطلوبة.");
+  if (name.empty() || file_no.empty()) {
+    return make_error("يرجى إدخال اسم العميل ورقم الملف.");
   }
   std::string tax, tax_err;
   if (!sql_compat::validate_tax_number(tax_raw, tax, tax_err)) {
@@ -1367,9 +1407,9 @@ JsonValue DbEngine::update_client(int64_t client_id, const JsonValue& payload, c
   bool is_wh = payload.get("is_withholding").as_bool(false);
   std::string err;
   if (!exec_sql(
-        "UPDATE clients SET client_name=?, file_number=?, file_sub=?, tax_number=?, commercial_register=?, activity=?, phone=?, contact_person=?, address=?, notes=?, is_vat=?, is_withholding=? WHERE id=?",
+        "UPDATE clients SET client_name=?, file_number=?, file_sub=?, tax_number=?, commercial_register=?, national_id=?, activity=?, phone=?, contact_person=?, address=?, notes=?, is_vat=?, is_withholding=? WHERE id=?",
         {DbParam::from_text(name), DbParam::from_text(file_no), DbParam::from_text(file_sub),
-         DbParam::from_text(tax), DbParam::from_text(comm),
+         DbParam::from_text(tax), DbParam::from_text(comm), DbParam::from_text(nat_id),
          DbParam::from_text(trim_str(payload.get("activity").as_string())),
          DbParam::from_text(sql_compat::normalize_digits(trim_str(payload.get("phone").as_string()))),
          DbParam::from_text(trim_str(payload.get("contact_person").as_string())),
@@ -1449,7 +1489,9 @@ JsonValue DbEngine::add_client_file(int64_t client_id, const JsonValue& payload,
   int64_t fid = insert_returning_id(
     "INSERT INTO client_files (client_id, file_number, file_sub, label, is_hidden, is_primary, sort_order) VALUES (?, ?, ?, ?, 0, 0, 10)",
     {DbParam::from_int(client_id), DbParam::from_text(fn), DbParam::from_text(fs), DbParam::from_text(lbl)});
-  get_or_create_folder(client_id, 0, fid, "مستندات الملف");
+  if (fid > 0) {
+    ensure_file_default_folders(client_id, fid, false);
+  }
   log_action(actor_username, "إضافة رقم ملف للعميل", fn);
   bump_sync();
   JsonValue res = make_ok();
@@ -1556,9 +1598,16 @@ JsonValue DbEngine::delete_folder(int64_t folder_id, const std::string& actor_us
   return make_ok();
 }
 
-JsonValue DbEngine::restore_default_folders(int64_t client_id, const std::string& actor_username) {
-  ensure_client_default_folders(client_id, false, false);
-  log_action(actor_username, "استعادة المجلدات الافتراضية", "client=" + std::to_string(client_id));
+JsonValue DbEngine::restore_default_folders(int64_t client_id, int64_t file_id, const std::string& actor_username) {
+  if (file_id > 0) {
+    auto cf = query_rows("SELECT is_primary FROM client_files WHERE id = ? AND client_id = ?",
+                         {DbParam::from_int(file_id), DbParam::from_int(client_id)});
+    bool is_prim = !cf.empty() && cf[0]["is_primary"].as_int(0) != 0;
+    ensure_file_default_folders(client_id, file_id, is_prim);
+  } else {
+    ensure_client_default_folders(client_id, false, false);
+  }
+  log_action(actor_username, "استعادة المجلدات الافتراضية", "client=" + std::to_string(client_id) + (file_id > 0 ? (" file=" + std::to_string(file_id)) : ""));
   bump_sync();
   return make_ok();
 }
@@ -2385,12 +2434,13 @@ JsonValue DbEngine::restore_backup(const std::string& backup_file, const std::st
         std::string fsub = sql_compat::normalize_digits(trim_str(c.get("file_sub").as_string()));
         std::string tax = sql_compat::normalize_digits(trim_str(c.get("tax_number").as_string()));
         std::string comm = sql_compat::normalize_digits(trim_str(c.get("commercial_register").as_string()));
+        std::string nat_id = sql_compat::normalize_digits(trim_str(c.get("national_id").as_string()));
         if (cname.empty() || fnum.empty()) continue;
         if (exec_sql(
-              "INSERT OR IGNORE INTO clients (client_name, file_number, file_sub, tax_number, commercial_register, activity, phone, contact_person, address, notes, archived) "
-              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              "INSERT OR IGNORE INTO clients (client_name, file_number, file_sub, tax_number, commercial_register, national_id, activity, phone, contact_person, address, notes, archived) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
               {DbParam::from_text(cname), DbParam::from_text(fnum), DbParam::from_text(fsub),
-               DbParam::from_text(tax), DbParam::from_text(comm),
+               DbParam::from_text(tax), DbParam::from_text(comm), DbParam::from_text(nat_id),
                DbParam::from_text(c.get("activity").as_string()), DbParam::from_text(c.get("phone").as_string()),
                DbParam::from_text(c.get("contact_person").as_string()), DbParam::from_text(c.get("address").as_string()),
                DbParam::from_text(c.get("notes").as_string()), DbParam::from_int(archived_flag)})) {
@@ -2606,12 +2656,12 @@ inline std::unordered_map<int64_t, std::unordered_map<std::string, xlsx_compat::
 } // namespace
 
 JsonValue DbEngine::export_clients_csv(const std::string& dest_csv_path) {
-  auto rows = query_rows("SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, address, activity, phone, contact_person, notes FROM clients ORDER BY display_order ASC, id ASC");
+  auto rows = query_rows("SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, '') AS national_id, address, activity, phone, contact_person, notes FROM clients ORDER BY display_order ASC, id ASC");
   auto portal_rows = query_rows("SELECT client_id, portal_key, portal_user, portal_password, gmail_email, gmail_password FROM client_portals");
   auto by_client = load_portals_by_client_map(portal_rows);
 
   std::string out = "\xEF\xBB\xBF"; // UTF-8 BOM for Excel Arabic support
-  out += "اسم العميل,رقم الملف,فرعي,رقم التسجيل,رقم السجل,العنوان,النشاط,رقم التليفون,المسؤول,ملاحظات,"
+  out += "اسم العميل,رقم الملف,فرعي,رقم التسجيل,رقم السجل,الرقم القومي,العنوان,النشاط,رقم التليفون,المسؤول,ملاحظات,"
          "اسم مستخدم الضرائب العامة,كلمة سر الضرائب العامة,بريد الضرائب العامة,كلمة سر بريد الضرائب العامة,"
          "اسم مستخدم الساب,كلمة سر الساب,بريد الساب,كلمة سر بريد الساب,"
          "اسم مستخدم الفاتورة الإلكترونية,كلمة سر الفاتورة الإلكترونية,بريد الفاتورة الإلكترونية,كلمة سر بريد الفاتورة الإلكترونية\r\n";
@@ -2632,6 +2682,7 @@ JsonValue DbEngine::export_clients_csv(const std::string& dest_csv_path) {
            csv_escape(r.at("file_sub").as_string()) + "," +
            csv_escape(r.at("tax_number").as_string()) + "," +
            csv_escape(r.at("commercial_register").as_string()) + "," +
+           csv_escape(r.at("national_id").as_string()) + "," +
            csv_escape(r.at("address").as_string()) + "," +
            csv_escape(r.at("activity").as_string()) + "," +
            csv_escape(r.at("phone").as_string()) + "," +
@@ -2659,7 +2710,7 @@ JsonValue DbEngine::export_clients_template_xlsx(const std::string& dest_xlsx_pa
 }
 
 JsonValue DbEngine::export_clients_xlsx(const std::string& dest_xlsx_path) {
-  auto rows = query_rows("SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, address, activity, phone, contact_person, notes FROM clients ORDER BY display_order ASC, id ASC");
+  auto rows = query_rows("SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, '') AS national_id, address, activity, phone, contact_person, notes FROM clients ORDER BY display_order ASC, id ASC");
   auto portal_rows = query_rows("SELECT client_id, portal_key, portal_user, portal_password, gmail_email, gmail_password FROM client_portals");
   auto by_client = load_portals_by_client_map(portal_rows);
 
@@ -2673,6 +2724,7 @@ JsonValue DbEngine::export_clients_xlsx(const std::string& dest_xlsx_path) {
     item.file_sub = r.at("file_sub").as_string();
     item.tax_number = r.at("tax_number").as_string();
     item.commercial_register = r.at("commercial_register").as_string();
+    item.national_id = r.at("national_id").as_string();
     item.address = r.at("address").as_string();
     item.activity = r.at("activity").as_string();
     item.phone = r.at("phone").as_string();
@@ -2730,6 +2782,7 @@ JsonValue DbEngine::import_clients_sheet(const std::string& file_path, const std
     payload["file_sub"] = mapped.file_sub;
     payload["tax_number"] = mapped.tax_number;
     payload["commercial_register"] = mapped.commercial_register;
+    payload["national_id"] = mapped.national_id;
     payload["address"] = mapped.address;
     payload["activity"] = mapped.activity;
     payload["phone"] = mapped.phone;

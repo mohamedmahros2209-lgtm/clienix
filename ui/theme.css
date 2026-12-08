@@ -606,6 +606,14 @@ button, input, select, textarea {
   box-shadow: var(--clx-glass-specular), var(--clx-shadow-sm);
 }
 
+.clx-file-panel-primary {
+  border-right: 4px solid var(--clx-cyan);
+}
+
+.clx-file-panel-sub {
+  border-right: 4px solid var(--clx-amber);
+}
+
 .clx-toolbar {
   display: flex;
   flex-wrap: wrap;

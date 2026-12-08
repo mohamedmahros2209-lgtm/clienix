@@ -5,6 +5,7 @@
     { key: 'file', label: 'رقم الملف (الرئيسي / الفرعي)' },
     { key: 'tax_number', label: 'التسجيل الضريبي' },
     { key: 'commercial_register', label: 'السجل التجاري' },
+    { key: 'national_id', label: 'الرقم القومي' },
     { key: 'activity', label: 'النشاط' },
     { key: 'phone', label: 'رقم التليفون' },
     { key: 'address', label: 'العنوان' },
@@ -335,7 +336,7 @@
     openModal('استيراد بيانات العملاء من شيت إكسل', `
       <p style="margin:0 0 14px;font-size:13px;line-height:1.7;color:var(--clx-ink-muted);">
         الأعمدة المدعومة في شيت الإكسل (<span dir="ltr">.xlsx</span> أو <span dir="ltr">.csv</span>):
-        <strong style="color:var(--clx-ink);">اسم العميل، رقم الملف، رقم التسجيل، رقم السجل، العنوان، النشاط، رقم التليفون</strong>
+        <strong style="color:var(--clx-ink);">اسم العميل، رقم الملف، رقم التسجيل، رقم السجل (اختياري)، الرقم القومي، العنوان، النشاط، رقم التليفون</strong>
         بالإضافة إلى بيانات <strong style="color:var(--clx-ink);">المنظومة الإلكترونية (الضرائب العامة، الساب، الفاتورة الإلكترونية: اسم المستخدم، كلمة السر، البريد الإلكتروني، وكلمة سر البريد)</strong>.
       </p>
       <div class="clx-import-grid">
@@ -581,6 +582,7 @@
             <th>الفرعي</th>
             <th>رقم التسجيل</th>
             <th>رقم السجل</th>
+            <th>الرقم القومي</th>
             <th>العنوان</th>
             <th>النشاط</th>
             <th>رقم التليفون</th>
@@ -595,6 +597,7 @@
               <td dir="ltr">${escapeHtml(c.file_sub)}</td>
               <td dir="ltr">${escapeHtml(c.tax_number)}</td>
               <td dir="ltr">${escapeHtml(c.commercial_register)}</td>
+              <td dir="ltr">${escapeHtml(c.national_id)}</td>
               <td>${escapeHtml(c.address)}</td>
               <td>${escapeHtml(c.activity)}</td>
               <td dir="ltr">${escapeHtml(c.phone)}</td>
@@ -819,11 +822,20 @@
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
 
-  function setupMainSubFolderSelectors(mainSelId, subWrapId, subSelId, allFolders, initialFolderId) {
+  function setupMainSubFolderSelectors(mainSelId, subWrapId, subSelId, allFolders, initialFolderId, clientFiles = []) {
     const mainSel = document.getElementById(mainSelId);
     const subWrap = document.getElementById(subWrapId);
     const subSel = document.getElementById(subSelId);
     const roots = allFolders.filter((f) => !f.parent_id);
+    const fileLabelMap = new Map();
+    if (Array.isArray(clientFiles) && clientFiles.length > 1) {
+      const primFile = clientFiles.find((x) => Number(x.is_primary) === 1) || clientFiles[0];
+      clientFiles.forEach((f) => {
+        const isPrim = Number(f.is_primary) === 1 || (primFile && Number(f.id) === Number(primFile.id));
+        const code = `${f.file_number || ''}${f.file_sub ? '/' + f.file_sub : ''}`;
+        fileLabelMap.set(Number(f.id), isPrim ? `ملف رئيسي ${code}` : `ملف فرعي ${code}`);
+      });
+    }
 
     let initMainId = roots[0] ? Number(roots[0].id) : 0;
     let initSubId = 0;
@@ -848,8 +860,15 @@
     }
 
     mainSel.innerHTML = roots.length === 0
-      ? '<option value="">لا توجد ملفات رئيسية</option>'
-      : roots.map((r) => `<option value="${r.id}" ${Number(r.id) === initMainId ? 'selected' : ''}>${escapeHtml(r.folder_name)}</option>`).join('');
+      ? '<option value="">لا توجد مجلدات رئيسية</option>'
+      : roots.map((r) => {
+          const rfid = Number(r.file_id || 0);
+          const prefix = fileLabelMap.size > 0
+            ? (fileLabelMap.get(rfid) || [...fileLabelMap.values()][0])
+            : '';
+          const txt = prefix ? `[${prefix}] ${r.folder_name}` : r.folder_name;
+          return `<option value="${r.id}" ${Number(r.id) === initMainId ? 'selected' : ''}>${escapeHtml(txt)}</option>`;
+        }).join('');
 
     const collectSubtree = (rootId) => {
       const list = [];
@@ -926,7 +945,7 @@
         <button type="button" class="clx-btn clx-btn-primary" id="doc-up-pick-btn">اختيار الملف ورفع المستند</button>
       </div>
     `, () => {
-      const resolveFolder = setupMainSubFolderSelectors('doc-up-main-folder', 'doc-up-sub-wrap', 'doc-up-sub-folder', allFolders, defaultFolderId);
+      const resolveFolder = setupMainSubFolderSelectors('doc-up-main-folder', 'doc-up-sub-wrap', 'doc-up-sub-folder', allFolders, defaultFolderId, client.files || []);
       document.getElementById('doc-up-pick-btn').onclick = async () => {
         const err = document.getElementById('doc-up-err');
         err.classList.add('hidden');
@@ -1000,7 +1019,7 @@
         <button type="button" class="clx-btn clx-btn-primary" id="doc-ed-save-btn">حفظ التعديلات</button>
       </div>
     `, () => {
-      const resolveFolder = setupMainSubFolderSelectors('doc-ed-main-folder', 'doc-ed-sub-wrap', 'doc-ed-sub-folder', allFolders, Number(doc.folder_id || 0));
+      const resolveFolder = setupMainSubFolderSelectors('doc-ed-main-folder', 'doc-ed-sub-wrap', 'doc-ed-sub-folder', allFolders, Number(doc.folder_id || 0), client.files || []);
       document.getElementById('doc-ed-save-btn').onclick = async () => {
         const err = document.getElementById('doc-ed-err');
         err.classList.add('hidden');
@@ -1355,6 +1374,7 @@
     const showFile = !isColHidden('file');
     const showTax = !isColHidden('tax_number');
     const showComm = !isColHidden('commercial_register');
+    const showNat = !isColHidden('national_id');
     const showAct = !isColHidden('activity');
     const showPhone = !isColHidden('phone');
     const showAddr = !isColHidden('address');
@@ -1366,6 +1386,7 @@
       (showFile ? 2 : 0) +
       (showTax ? 1 : 0) +
       (showComm ? 1 : 0) +
+      (showNat ? 1 : 0) +
       (showAct ? 1 : 0) +
       (showPhone ? 1 : 0) +
       (showAddr ? 1 : 0) +
@@ -1382,6 +1403,7 @@
             ${showFile ? `<td dir="ltr">${escapeHtml(c.file_number)}</td><td dir="ltr">${formatClientSubfilesCell(c)}</td>` : ''}
             ${showTax ? `<td dir="ltr">${escapeHtml(c.tax_number)}</td>` : ''}
             ${showComm ? `<td dir="ltr">${escapeHtml(c.commercial_register)}</td>` : ''}
+            ${showNat ? `<td dir="ltr">${escapeHtml(c.national_id)}</td>` : ''}
             ${showAct ? `<td>${escapeHtml(c.activity)}</td>` : ''}
             ${showPhone ? `<td dir="ltr">${escapeHtml(c.phone)}</td>` : ''}
             ${showAddr ? `<td>${escapeHtml(c.address)}</td>` : ''}
@@ -1577,6 +1599,7 @@
       const showFile = !isColHidden('file');
       const showTax = !isColHidden('tax_number');
       const showComm = !isColHidden('commercial_register');
+      const showNat = !isColHidden('national_id');
       const showAct = !isColHidden('activity');
       const showPhone = !isColHidden('phone');
       const showAddr = !isColHidden('address');
@@ -1646,6 +1669,7 @@
                   ${showFile ? '<th colspan="2" class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="file" data-col-label="رقم الملف" data-sort-key="file_number">رقم الملف <span class="clx-sort-ind" aria-hidden="true"></span></th>' : ''}
                   ${showTax ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="tax_number" data-col-label="التسجيل الضريبي" data-sort-key="tax_number">التسجيل الضريبي <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
                   ${showComm ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="commercial_register" data-col-label="السجل التجاري" data-sort-key="commercial_register">السجل التجاري <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
+                  ${showNat ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="national_id" data-col-label="الرقم القومي" data-sort-key="national_id">الرقم القومي <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
                   ${showAct ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="activity" data-col-label="النشاط" data-sort-key="activity">النشاط <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
                   ${showPhone ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="phone" data-col-label="رقم التليفون" data-sort-key="phone">رقم التليفون <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
                   ${showAddr ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="address" data-col-label="العنوان" data-sort-key="address">العنوان <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
@@ -1987,12 +2011,13 @@
         <div class="clx-field"><label>رقم الملف (الرئيسي)</label><input id="cm-file" class="clx-input" dir="ltr" value="${escapeHtml(c.file_number)}" /></div>
         <div class="clx-field"><label>الفرعي</label><input id="cm-sub" class="clx-input" dir="ltr" value="${escapeHtml(c.file_sub)}" /></div>
         <div class="clx-field"><label>التسجيل الضريبي (9 أرقام)</label><input id="cm-tax" class="clx-input" dir="ltr" value="${escapeHtml(c.tax_number)}" /></div>
-        <div class="clx-field"><label>السجل التجاري</label><input id="cm-comm" class="clx-input" dir="ltr" value="${escapeHtml(c.commercial_register)}" /></div>
+        <div class="clx-field"><label>السجل التجاري (اختياري)</label><input id="cm-comm" class="clx-input" dir="ltr" value="${escapeHtml(c.commercial_register)}" /></div>
+        <div class="clx-field"><label>الرقم القومي</label><input id="cm-nat" class="clx-input" dir="ltr" value="${escapeHtml(c.national_id)}" /></div>
         <div class="clx-field"><label>النشاط</label><input id="cm-act" class="clx-input" value="${escapeHtml(c.activity)}" /></div>
         <div class="clx-field"><label>رقم الهاتف</label><input id="cm-phone" class="clx-input" dir="ltr" value="${escapeHtml(c.phone)}" /></div>
-        <div class="clx-field clx-col-span-2"><label>العنوان</label><input id="cm-address" class="clx-input" value="${escapeHtml(c.address)}" /></div>
         <div class="clx-field"><label>المسؤول / جهة الاتصال</label><input id="cm-contact" class="clx-input" value="${escapeHtml(c.contact_person)}" /></div>
-        <div class="clx-field"><label>ملاحظات</label><input id="cm-notes" class="clx-input" value="${escapeHtml(c.notes)}" /></div>
+        <div class="clx-field clx-col-span-2"><label>العنوان</label><input id="cm-address" class="clx-input" value="${escapeHtml(c.address)}" /></div>
+        <div class="clx-field clx-col-span-2"><label>ملاحظات</label><input id="cm-notes" class="clx-input" value="${escapeHtml(c.notes)}" /></div>
         ${state.customColumns.map((f) => `
           <div class="clx-field">
             <label>${escapeHtml(f.label)}</label>
@@ -2041,6 +2066,7 @@
           file_sub: document.getElementById('cm-sub').value,
           tax_number: document.getElementById('cm-tax').value,
           commercial_register: document.getElementById('cm-comm').value,
+          national_id: document.getElementById('cm-nat').value,
           activity: document.getElementById('cm-act').value,
           phone: document.getElementById('cm-phone').value,
           address: document.getElementById('cm-address').value,
@@ -2171,6 +2197,7 @@
           ${infoItem('النشاط', client.activity)}
           ${infoItem('التسجيل الضريبي', client.tax_number, true)}
           ${infoItem('السجل التجاري', client.commercial_register, true)}
+          ${infoItem('الرقم القومي', client.national_id, true)}
           ${infoItem('ملاحظات', client.notes)}
         </div>
       </div>
@@ -2202,18 +2229,43 @@
           </table>
         </div>
       </div>
-      <div class="clx-panel">
-        <div class="clx-toolbar">
-          <h3 style="margin:0;">المجلدات الرئيسية</h3>
-          <div class="clx-toolbar-group">
-            ${canAdd ? '<button type="button" class="clx-btn clx-btn-primary" id="new-folder-btn">+ مجلد رئيسي</button>' : ''}
-            ${canAdd ? '<button type="button" class="clx-btn clx-btn-secondary" id="restore-folders-btn">استعادة المجلدات الافتراضية</button>' : ''}
-          </div>
-        </div>
-        <div class="clx-folders-grid">
-          ${roots.length === 0 ? '<div style="color:var(--clx-ink-muted);padding:10px;">لا توجد مجلدات. استخدم «استعادة المجلدات الافتراضية» أو أضف مجلدًا.</div>' : roots.map((f) => folderCardHtml(f, canDelete)).join('')}
-        </div>
-      </div>`;
+      ${(() => {
+        const clientFiles = (client.files && client.files.length)
+          ? client.files
+          : [{ id: 0, file_number: client.file_number, file_sub: client.file_sub, label: 'الملف الأساسي', is_primary: 1 }];
+        const primaryFile = clientFiles.find((x) => Number(x.is_primary) === 1) || clientFiles[0];
+        return clientFiles.map((f) => {
+          const isPrim = Number(f.is_primary) === 1 || (primaryFile && Number(f.id) === Number(primaryFile.id));
+          const fid = Number(f.id || 0);
+          const fileCode = `${f.file_number || ''}${f.file_sub ? '/' + f.file_sub : ''}`;
+          const customSubLbl = (!isPrim && f.label && f.label !== 'ملف فرعي') ? ` (${f.label})` : '';
+          const sectionTitle = isPrim
+            ? `المجلدات الرئيسية للملف الرئيسي رقم ${fileCode}`
+            : `المجلدات الرئيسية للملف الفرعي رقم ${fileCode}${customSubLbl}`;
+          const sectionRoots = roots.filter((r) => {
+            const rfid = Number(r.file_id || 0);
+            return isPrim ? (rfid === fid || rfid === 0) : (rfid === fid);
+          });
+          return `
+            <div class="clx-panel clx-file-folders-panel ${isPrim ? 'clx-file-panel-primary' : 'clx-file-panel-sub'}" data-file-id="${fid}">
+              <div class="clx-toolbar">
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <span class="clx-badge ${isPrim ? 'clx-badge-cyan' : 'clx-badge-amber'}">${isPrim ? 'ملف رئيسي' : 'ملف فرعي'}</span>
+                  <h3 style="margin:0;">${escapeHtml(sectionTitle)}</h3>
+                </div>
+                <div class="clx-toolbar-group">
+                  ${canAdd ? `<button type="button" class="clx-btn clx-btn-primary new-file-folder-btn" data-file-id="${fid}">+ مجلد رئيسي</button>` : ''}
+                  ${canAdd ? `<button type="button" class="clx-btn clx-btn-secondary restore-file-folders-btn" data-file-id="${fid}">استعادة المجلدات الافتراضية</button>` : ''}
+                </div>
+              </div>
+              <div class="clx-folders-grid">
+                ${sectionRoots.length === 0
+                  ? '<div style="color:var(--clx-ink-muted);padding:10px;">لا توجد مجلدات لهذا الملف. استخدم «استعادة المجلدات الافتراضية» أو أضف مجلدًا.</div>'
+                  : sectionRoots.map((fld) => folderCardHtml(fld, canDelete)).join('')}
+              </div>
+            </div>`;
+        }).join('');
+      })()}`;
 
     main.insertAdjacentHTML('beforeend', '<div class="clx-panel" id="client-reminders"></div>');
     void renderClientReminders(clientId);
@@ -2240,7 +2292,7 @@
             });
             if (res && res.ok) {
               closeModal();
-              showToast('تمت إضافة الملف الفرعي بنجاح.');
+              showToast('تمت إضافة الملف الفرعي ومجلداته بنجاح.');
               void openClientWorkspace(clientId);
             } else {
               showToast((res && res.error) || 'تعذر إضافة الملف الفرعي.');
@@ -2273,22 +2325,24 @@
         }
       });
     }
-    const newBtn = document.getElementById('new-folder-btn');
-    if (newBtn) {
-      newBtn.onclick = () => openNameModal('مجلد رئيسي جديد', 'اسم المجلد', '', 'إنشاء', async (name) => {
-        const res = await callBackend('add_folder', { client_id: clientId, parent_id: 0, folder_name: name });
-        if (!res.ok) showToast(res.error || 'تعذر إنشاء المجلد.');
-        void openClientWorkspace(clientId);
-      });
-    }
-    const restoreBtn = document.getElementById('restore-folders-btn');
-    if (restoreBtn) {
-      restoreBtn.onclick = async () => {
-        await callBackend('restore_default_folders', { client_id: clientId });
-        showToast('تمت استعادة المجلدات الافتراضية.');
+    document.querySelectorAll('.new-file-folder-btn').forEach((btn) => {
+      btn.onclick = () => {
+        const fid = Number(btn.getAttribute('data-file-id') || 0);
+        openNameModal('مجلد رئيسي جديد', 'اسم المجلد', '', 'إنشاء', async (name) => {
+          const res = await callBackend('add_folder', { client_id: clientId, parent_id: 0, file_id: fid, folder_name: name });
+          if (!res.ok) showToast(res.error || 'تعذر إنشاء المجلد.');
+          void openClientWorkspace(clientId);
+        });
+      };
+    });
+    document.querySelectorAll('.restore-file-folders-btn').forEach((btn) => {
+      btn.onclick = async () => {
+        const fid = Number(btn.getAttribute('data-file-id') || 0);
+        await callBackend('restore_default_folders', { client_id: clientId, file_id: fid });
+        showToast('تمت استعادة المجلدات الافتراضية لهذا الملف.');
         void openClientWorkspace(clientId);
       };
-    }
+    });
     document.querySelectorAll('.clx-folder-card').forEach((card) => {
       card.onclick = () => openFolderView(client, Number(card.getAttribute('data-fid')));
     });
@@ -2307,6 +2361,13 @@
       chain.unshift(cur);
       cur = cur.parent_id ? all.find((f) => Number(f.id) === Number(cur.parent_id)) : null;
     }
+    const ownerFileId = Number((chain[0] && chain[0].file_id) || folder.file_id || 0);
+    const ownerFile = (client.files || []).find((f) => Number(f.id) === ownerFileId)
+      || (client.files || []).find((f) => Number(f.is_primary) === 1)
+      || null;
+    const fileTag = (ownerFile && (client.files || []).length > 1)
+      ? `${Number(ownerFile.is_primary) === 1 ? 'الملف الرئيسي' : 'الملف الفرعي'} ${ownerFile.file_number}${ownerFile.file_sub ? '/' + ownerFile.file_sub : ''}`
+      : '';
     const subs = all.filter((f) => Number(f.parent_id) === folderId);
     const docsRes = await callBackend('list_documents', { client_id: client.id, folder_id: folderId });
     const docs = docsRes.documents || [];
@@ -2323,7 +2384,7 @@
     main.innerHTML = `
       <div class="clx-panel">
         <div class="clx-toolbar">
-          <div><h2 style="margin:0;">${escapeHtml(client.client_name)} › ${chain.map((f) => escapeHtml(f.folder_name)).join(' › ')}</h2></div>
+          <div><h2 style="margin:0;">${escapeHtml(client.client_name)}${fileTag ? ` › ${escapeHtml(fileTag)}` : ''} › ${chain.map((f) => escapeHtml(f.folder_name)).join(' › ')}</h2></div>
           <div class="clx-toolbar-group">
             <button type="button" class="clx-btn clx-btn-secondary" id="back-client-btn">رجوع</button>
             ${canAdd ? '<button type="button" class="clx-btn clx-btn-secondary" id="new-sub-btn">+ مجلد فرعي</button>' : ''}
@@ -2361,7 +2422,7 @@
     const newSub = document.getElementById('new-sub-btn');
     if (newSub) {
       newSub.onclick = () => openNameModal('مجلد فرعي جديد', 'اسم المجلد الفرعي', '', 'إنشاء', async (name) => {
-        const res = await callBackend('add_folder', { client_id: client.id, parent_id: folderId, folder_name: name });
+        const res = await callBackend('add_folder', { client_id: client.id, parent_id: folderId, file_id: ownerFileId, folder_name: name });
         if (!res.ok) showToast(res.error || 'تعذر إنشاء المجلد.');
         void refresh();
       });
