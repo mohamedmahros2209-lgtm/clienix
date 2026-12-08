@@ -39,13 +39,13 @@ inline std::string normalize_digits(const std::string& input) {
 }
 
 inline bool validate_tax_number(const std::string& raw, std::string& normalized_out, std::string& err_out) {
-  std::string cleaned = normalize_digits(raw);
-  // trim whitespace
-  size_t s = 0;
-  while (s < cleaned.size() && std::isspace(static_cast<unsigned char>(cleaned[s]))) ++s;
-  size_t e = cleaned.size();
-  while (e > s && std::isspace(static_cast<unsigned char>(cleaned[e - 1]))) --e;
-  cleaned = cleaned.substr(s, e - s);
+  std::string norm = normalize_digits(raw);
+  std::string cleaned;
+  cleaned.reserve(norm.size());
+  for (char c : norm) {
+    if (std::isspace(static_cast<unsigned char>(c)) || c == '-') continue;
+    cleaned.push_back(c);
+  }
 
   if (cleaned.size() != 9) {
     err_out = "رقم التسجيل الضريبي لازم يكون 9 أرقام بالظبط (أرقام فقط).";
@@ -171,8 +171,7 @@ inline std::vector<std::string> sqlite_schema_statements() {
     "is_vat INTEGER NOT NULL DEFAULT 0,"
     "is_withholding INTEGER NOT NULL DEFAULT 0,"
     "display_order INTEGER NOT NULL DEFAULT 0,"
-    "created_at TEXT DEFAULT CURRENT_TIMESTAMP,"
-    "UNIQUE(file_number, file_sub))",
+    "created_at TEXT DEFAULT CURRENT_TIMESTAMP)",
 
     "CREATE TABLE IF NOT EXISTS client_files ("
     "id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -183,8 +182,7 @@ inline std::vector<std::string> sqlite_schema_statements() {
     "is_hidden INTEGER NOT NULL DEFAULT 0,"
     "is_primary INTEGER NOT NULL DEFAULT 0,"
     "sort_order INTEGER NOT NULL DEFAULT 0,"
-    "created_at TEXT DEFAULT CURRENT_TIMESTAMP,"
-    "UNIQUE(file_number, file_sub))",
+    "created_at TEXT DEFAULT CURRENT_TIMESTAMP)",
 
     "CREATE TABLE IF NOT EXISTS folders ("
     "id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -288,7 +286,9 @@ inline std::vector<std::string> sqlite_schema_statements() {
 
 inline std::vector<std::string> post_migration_index_statements() {
   return {
-    "CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents(is_deleted, deleted_ts)"
+    "CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents(is_deleted, deleted_ts)",
+    "CREATE INDEX IF NOT EXISTS idx_clients_tax_number ON clients(tax_number)",
+    "CREATE INDEX IF NOT EXISTS idx_clients_file_number ON clients(file_number, file_sub)"
   };
 }
 

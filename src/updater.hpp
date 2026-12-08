@@ -325,7 +325,7 @@ inline bool download_and_run_silent_installer(const std::string& install_dir,
     MultiByteToWideChar(CP_UTF8, 0, install_dir.c_str(), -1, wdir.data(), len);
   }
 
-  std::wstring params = L"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS";
+  std::wstring params = L"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /RELAUNCH=1";
   if (!wdir.empty()) {
     params += L" /DIR=\"" + wdir + L"\"";
   }

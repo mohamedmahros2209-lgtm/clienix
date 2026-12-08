@@ -21,6 +21,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -41,6 +42,7 @@ namespace {
 
 constexpr UINT WM_CLIENIX_ASYNC_RESULT = WM_APP + 101;
 constexpr UINT_PTR TIMER_AUTOBACKUP = 102;
+constexpr UINT_PTR TIMER_UPDATE_CHECK = 103;
 constexpr int IDI_CLIENIX_ICON = 101;
 
 std::wstring utf8_to_wide(const std::string& s) {
@@ -160,6 +162,10 @@ struct AppState {
   clienix::db::DbEngine db;
   std::string active_user;
   bool sync_started = false;
+  std::mutex update_mu;
+  clienix::JsonValue cached_update_json;
+  bool has_cached_update = false;
+  bool update_check_in_flight = false;
 
   void post_json(const clienix::JsonValue& msg) {
     if (!webview) return;
@@ -175,6 +181,8 @@ struct AppState {
   }
 };
 
+void trigger_background_update_check(AppState* state, const std::string& rpc_id = "");
+
 clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) {
   using namespace clienix;
   std::string method = req.get("method").as_string();
@@ -187,6 +195,16 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
     out["ui_prefs"] = state.db.get_ui_prefs();
     out["login_prefs"] = state.db.load_login_prefs();
     out["licensing"] = licensing::license_status_json();
+    bool need_check = false;
+    {
+      std::lock_guard<std::mutex> lk(state.update_mu);
+      if (state.has_cached_update) {
+        out["update_info"] = state.cached_update_json;
+      } else {
+        need_check = true;
+      }
+    }
+    if (need_check) trigger_background_update_check(&state);
     return out;
   }
 
@@ -223,6 +241,16 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
     if (res.get("ok").as_bool(false)) {
       state.active_user = res.get("user").get("username").as_string();
       state.db.save_login_prefs(remember, user, pass);
+      bool need_check = false;
+      {
+        std::lock_guard<std::mutex> lk(state.update_mu);
+        if (state.has_cached_update) {
+          res["update_info"] = state.cached_update_json;
+        } else {
+          need_check = true;
+        }
+      }
+      if (need_check) trigger_background_update_check(&state);
     }
     return res;
   }
@@ -439,11 +467,25 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
   return JsonValue(JsonObject{{"ok", false}, {"error", "أمر غير معروف."}});
 }
 
-void trigger_background_update_check(AppState* state, const std::string& rpc_id = "") {
+void trigger_background_update_check(AppState* state, const std::string& rpc_id) {
+  if (!state) return;
+  {
+    std::lock_guard<std::mutex> lk(state->update_mu);
+    if (rpc_id.empty() && state->update_check_in_flight) return;
+    if (rpc_id.empty()) state->update_check_in_flight = true;
+  }
   HWND hwnd = state->hwnd;
-  std::thread([hwnd, rpc_id]() {
+  std::thread([state, hwnd, rpc_id]() {
     auto info = clienix::updater::check_online_release();
     clienix::JsonValue safe = clienix::updater::release_info_to_safe_ui_json(info);
+    {
+      std::lock_guard<std::mutex> lk(state->update_mu);
+      if (info.ok) {
+        state->cached_update_json = safe;
+        state->has_cached_update = true;
+      }
+      if (rpc_id.empty()) state->update_check_in_flight = false;
+    }
     clienix::JsonValue msg = clienix::JsonValue::object();
     if (rpc_id.empty()) {
       msg["event"] = "update_status";
@@ -498,10 +540,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
         PostQuitMessage(0);
       } else if (wParam == TIMER_AUTOBACKUP && state) {
         state->db.run_auto_backup_if_due(false, state->active_user.empty() ? "system" : state->active_user);
+      } else if (wParam == TIMER_UPDATE_CHECK && state) {
+        trigger_background_update_check(state);
       }
       return 0;
     case WM_DESTROY:
       KillTimer(hwnd, TIMER_AUTOBACKUP);
+      KillTimer(hwnd, TIMER_UPDATE_CHECK);
       if (state && !state->active_user.empty()) {
         state->db.update_user_presence(state->active_user, false);
       }
@@ -546,6 +591,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
   state.hwnd = hwnd;
   SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
   SetTimer(hwnd, TIMER_AUTOBACKUP, 30 * 60 * 1000, nullptr);
+  SetTimer(hwnd, TIMER_UPDATE_CHECK, 2 * 60 * 60 * 1000, nullptr);
 
   std::string theme = state.db.get_ui_prefs().get("theme").as_string("light");
   state.sync_titlebar_theme(theme == "dark");
@@ -659,7 +705,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                   }).Get(), nullptr);
 
               state.webview->Navigate(L"https://clienix.local/app.html");
-              trigger_background_update_check(&state);
               return S_OK;
             }).Get());
       }).Get());

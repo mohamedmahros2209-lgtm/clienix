@@ -24,6 +24,7 @@
     sort: { key: null, dir: 'asc' },
     _suppressSortClickUntil: 0,
     updateInfo: null,
+    updatePromptDismissedForVersion: null,
   };
 
   let rpcSeq = 0;
@@ -53,9 +54,8 @@
         resolve(msg.result);
         return;
       }
-      if (msg.event === 'update_status' && msg.data && msg.data.update_available) {
-        state.updateInfo = msg.data;
-        renderUpdateAlertBanner();
+      if (msg.event === 'update_status' && msg.data) {
+        handleIncomingUpdateInfo(msg.data, true);
       }
     });
   }
@@ -112,6 +112,21 @@
     }
   }
 
+  function handleIncomingUpdateInfo(info, autoPrompt = true) {
+    if (!info) return;
+    state.updateInfo = info;
+    renderUpdateAlertBanner();
+    if (
+      autoPrompt &&
+      state.user &&
+      info.update_available &&
+      state.updatePromptDismissedForVersion !== info.latest_version &&
+      !document.getElementById('clx-backdrop')
+    ) {
+      openUpdateModal(info);
+    }
+  }
+
   function closeModal() {
     document.getElementById('modal-root').innerHTML = '';
   }
@@ -138,8 +153,11 @@
   // Strictly hidden update source: displays version & release notes ONLY, zero links or URLs.
   function openUpdateModal(info) {
     if (!info || !info.update_available) {
+      const msg = (info && info.error)
+        ? escapeHtml(info.error)
+        : `أنت تستخدم أحدث إصدار من برنامج CLIENIX (<strong dir="ltr">v${escapeHtml(state.runtime.version)}</strong>).`;
       openModal('التحديثات', `
-        <p style="margin:0 0 14px;line-height:1.8;">أنت تستخدم أحدث إصدار من برنامج CLIENIX (<strong dir="ltr">v${escapeHtml(state.runtime.version)}</strong>).</p>
+        <p style="margin:0 0 14px;line-height:1.8;">${msg}</p>
         <div class="clx-modal-footer">
           <button type="button" class="clx-btn clx-btn-primary" id="upd-ok-btn">موافق</button>
         </div>
@@ -149,27 +167,40 @@
       return;
     }
 
+    const curVer = escapeHtml(info.current_version || state.runtime.version);
+    const newVer = escapeHtml(info.latest_version);
     openModal(`تحديث جديد متاح (v${info.latest_version})`, `
-      <p style="margin:0 0 12px;line-height:1.7;">
-        يتوفر إصدار جديد من البرنامج (<strong dir="ltr">v${escapeHtml(info.latest_version)}</strong>). سيتم تنزيل التحديث وتثبيته مباشرة وإعادة تشغيل البرنامج تلقائيًا.
+      <p style="margin:0 0 12px;line-height:1.8;">
+        يتوفر إصدار جديد من البرنامج (<strong dir="ltr">v${newVer}</strong> — الإصدار الحالي <strong dir="ltr">v${curVer}</strong>). هل ترغب في تنزيل التحديث وتثبيته الآن أم متابعة العمل لاحقًا؟
       </p>
       ${info.release_notes ? `<pre style="white-space:pre-wrap;background:var(--clx-surface-elevated);padding:12px;border-radius:10px;border:1px solid var(--clx-border);font-size:12px;max-height:180px;overflow:auto;">${escapeHtml(info.release_notes)}</pre>` : ''}
       <div id="upd-progress" class="hidden" style="margin-top:10px;color:var(--clx-cyan);font-weight:700;">جاري تنزيل وتجهيز التحديث... يرجى الانتظار</div>
       <div class="clx-modal-footer">
-        <button type="button" class="clx-btn clx-btn-secondary" id="upd-later-btn">لاحقًا</button>
-        <button type="button" class="clx-btn clx-btn-emerald" id="upd-install-btn">تحديث وتثبيت الآن</button>
+        <button type="button" class="clx-btn clx-btn-secondary" id="upd-later-btn">لا، لاحقًا</button>
+        <button type="button" class="clx-btn clx-btn-emerald" id="upd-install-btn">نعم، تحديث وتثبيت الآن</button>
       </div>
     `, () => {
-      document.getElementById('upd-later-btn').onclick = closeModal;
+      const dismissForNow = () => {
+        state.updatePromptDismissedForVersion = info.latest_version;
+        closeModal();
+      };
+      document.getElementById('upd-later-btn').onclick = dismissForNow;
+      document.getElementById('clx-modal-close').onclick = dismissForNow;
+      document.getElementById('clx-backdrop').onclick = (e) => {
+        if (e.target.id === 'clx-backdrop') dismissForNow();
+      };
       document.getElementById('upd-install-btn').onclick = async () => {
         const btn = document.getElementById('upd-install-btn');
+        const laterBtn = document.getElementById('upd-later-btn');
         const prog = document.getElementById('upd-progress');
         btn.disabled = true;
+        if (laterBtn) laterBtn.disabled = true;
         prog.classList.remove('hidden');
         const res = await callBackend('install_update', {});
-        if (!res.ok) {
+        if (!res || !res.ok) {
           btn.disabled = false;
-          prog.textContent = res.error || 'تعذر بدء التحديث.';
+          if (laterBtn) laterBtn.disabled = false;
+          prog.textContent = (res && res.error) || 'تعذر بدء التحديث.';
         }
       };
     });
@@ -641,8 +672,9 @@
         btn.disabled = true;
         btn.textContent = 'جاري الفحص...';
         const info = await callBackend('check_updates', {});
-        state.updateInfo = info;
-        renderUpdateAlertBanner();
+        btn.disabled = false;
+        btn.textContent = 'التحقق من التحديثات الآن';
+        handleIncomingUpdateInfo(info, false);
         openUpdateModal(info);
       };
       document.getElementById('set-export-csv-btn').onclick = async () => {
@@ -2534,7 +2566,9 @@
     document.getElementById('active-user-pill').textContent = `${state.user.username} · ${state.user.role_label || roleFallback}`;
     document.getElementById('login-view').classList.add('hidden');
     document.getElementById('app-shell').classList.remove('hidden');
-    void renderWorkspace();
+    await renderWorkspace();
+    const upd = res.update_info || state.updateInfo;
+    if (upd) handleIncomingUpdateInfo(upd, true);
   };
 
   document.getElementById('logout-btn').onclick = async () => {
@@ -2570,6 +2604,10 @@
       document.getElementById('login-username').value = res.login_prefs.username || '';
       document.getElementById('login-password').value = res.login_prefs.password || '';
       document.getElementById('login-remember').checked = true;
+    }
+
+    if (res.update_info) {
+      handleIncomingUpdateInfo(res.update_info, false);
     }
 
     // Dormant paid licensing hook: strictly inactive unless compiled with CLIENIX_LICENSING_ENABLED=1

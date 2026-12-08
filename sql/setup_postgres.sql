@@ -68,8 +68,7 @@ CREATE TABLE IF NOT EXISTS clients (
     is_vat INTEGER NOT NULL DEFAULT 0,
     is_withholding INTEGER NOT NULL DEFAULT 0,
     display_order INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (file_number, file_sub)
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
 -- 3. جدول أرقام الملفات المتعددة للعميل (الأساسي والفرعي والمخفي)
@@ -82,8 +81,7 @@ CREATE TABLE IF NOT EXISTS client_files (
     is_hidden INTEGER NOT NULL DEFAULT 0,
     is_primary INTEGER NOT NULL DEFAULT 0,
     sort_order INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (file_number, file_sub)
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
 -- 4. جدول شجرة المجلدات والمجلدات الفرعية للعملاء
@@ -205,7 +203,11 @@ ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAU
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT '';
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_ts BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE clients DROP CONSTRAINT IF EXISTS clients_file_number_file_sub_key;
+ALTER TABLE client_files DROP CONSTRAINT IF EXISTS client_files_file_number_file_sub_key;
 
+CREATE INDEX IF NOT EXISTS idx_clients_tax_number ON clients (tax_number);
+CREATE INDEX IF NOT EXISTS idx_clients_file_number ON clients (file_number, file_sub);
 CREATE INDEX IF NOT EXISTS idx_documents_client_folder ON documents (client_id, folder_id);
 CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents (is_deleted, deleted_ts);
 CREATE INDEX IF NOT EXISTS idx_documents_year ON documents (doc_year);

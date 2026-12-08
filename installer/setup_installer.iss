@@ -47,3 +47,10 @@ Name: "{autodesktop}\CLIENIX"; Filename: "{app}\{#MyAppExeName}"; IconFilename: 
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: ShouldAutoRelaunch
+
+[Code]
+function ShouldAutoRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;

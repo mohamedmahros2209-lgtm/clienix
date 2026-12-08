@@ -123,6 +123,8 @@ void test_sql_compat_and_tax_validation() {
   std::string tax_out, err;
   assert(sql_compat::validate_tax_number("١٢٣٤٥٦٧٨٩", tax_out, err) == true);
   assert(tax_out == "123456789");
+  assert(sql_compat::validate_tax_number("300-400-500", tax_out, err) == true);
+  assert(tax_out == "300400500");
   assert(sql_compat::validate_tax_number("12345", tax_out, err) == false);
 
   std::string q1 = "INSERT OR IGNORE INTO users (id, username) VALUES (?, '?literal?')";
@@ -137,6 +139,7 @@ void test_sql_compat_and_tax_validation() {
   bool found_doc_date = false;
   for (const auto& s : stmts) {
     assert(s.find("idx_documents_deleted") == std::string::npos);
+    assert(s.find("UNIQUE(file_number, file_sub)") == std::string::npos);
     if (s.find("CREATE TABLE IF NOT EXISTS documents") != std::string::npos &&
         s.find("doc_date TEXT") != std::string::npos) {
       found_doc_date = true;

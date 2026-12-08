@@ -657,7 +657,9 @@ bool DbEngine::ensure_schema(std::string& err_out) {
       "ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_ts BIGINT NOT NULL DEFAULT 0",
-      "ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_by TEXT NOT NULL DEFAULT ''"
+      "ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_by TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE clients DROP CONSTRAINT IF EXISTS clients_file_number_file_sub_key",
+      "ALTER TABLE client_files DROP CONSTRAINT IF EXISTS client_files_file_number_file_sub_key"
     };
     for (const char* msql : pg_migs) {
       if (!exec_sql(msql, {}, &err_out)) {
@@ -665,6 +667,15 @@ bool DbEngine::ensure_schema(std::string& err_out) {
         return false;
       }
     }
+    std::string pg_ignore;
+    exec_sql(
+      "DO $$ DECLARE r RECORD; BEGIN "
+      "FOR r IN SELECT conname, conrelid::regclass::text AS tbl FROM pg_constraint "
+      "WHERE contype = 'u' AND conrelid IN ('clients'::regclass, 'client_files'::regclass) "
+      "AND pg_get_constraintdef(oid) LIKE '%file_number%' LOOP "
+      "EXECUTE 'ALTER TABLE ' || r.tbl || ' DROP CONSTRAINT ' || quote_ident(r.conname); "
+      "END LOOP; END $$;",
+      {}, &pg_ignore);
   } else {
     std::string ignore_err;
     exec_sql("ALTER TABLE clients ADD COLUMN address TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
@@ -673,6 +684,74 @@ bool DbEngine::ensure_schema(std::string& err_out) {
     exec_sql("ALTER TABLE documents ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN deleted_ts INTEGER NOT NULL DEFAULT 0", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN deleted_by TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
+
+    // Migrate legacy SQLite tables that enforced UNIQUE(file_number, file_sub) so different clients can share file numbers
+    auto tbl_sql = query_rows("SELECT name, sql FROM sqlite_master WHERE type='table' AND name IN ('clients','client_files')");
+    bool need_clients_mig = false;
+    bool need_cf_mig = false;
+    for (const auto& r : tbl_sql) {
+      std::string tname = r.at("name").as_string();
+      std::string tsql = to_lower_ascii(r.at("sql").as_string());
+      if (tsql.find("unique") != std::string::npos && tsql.find("file_number") != std::string::npos) {
+        if (tname == "clients") need_clients_mig = true;
+        else if (tname == "client_files") need_cf_mig = true;
+      }
+    }
+    if (need_clients_mig || need_cf_mig) {
+      exec_sql("PRAGMA foreign_keys = OFF", {}, &ignore_err);
+      if (exec_sql("BEGIN IMMEDIATE", {}, &ignore_err)) {
+        bool mig_ok = true;
+        if (need_clients_mig) {
+          mig_ok = mig_ok && exec_sql(
+            "CREATE TABLE clients__new ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "client_name TEXT NOT NULL,"
+            "file_number TEXT NOT NULL,"
+            "file_sub TEXT NOT NULL DEFAULT '',"
+            "tax_number TEXT NOT NULL,"
+            "commercial_register TEXT NOT NULL,"
+            "activity TEXT NOT NULL DEFAULT '',"
+            "phone TEXT NOT NULL DEFAULT '',"
+            "contact_person TEXT NOT NULL DEFAULT '',"
+            "address TEXT NOT NULL DEFAULT '',"
+            "notes TEXT NOT NULL DEFAULT '',"
+            "archived INTEGER NOT NULL DEFAULT 0,"
+            "is_vat INTEGER NOT NULL DEFAULT 0,"
+            "is_withholding INTEGER NOT NULL DEFAULT 0,"
+            "display_order INTEGER NOT NULL DEFAULT 0,"
+            "created_at TEXT DEFAULT CURRENT_TIMESTAMP)", {}, &ignore_err);
+          mig_ok = mig_ok && exec_sql(
+            "INSERT INTO clients__new (id, client_name, file_number, file_sub, tax_number, commercial_register, activity, phone, contact_person, address, notes, archived, is_vat, is_withholding, display_order, created_at) "
+            "SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, activity, phone, contact_person, address, notes, archived, is_vat, is_withholding, display_order, created_at FROM clients",
+            {}, &ignore_err);
+          mig_ok = mig_ok && exec_sql("DROP TABLE clients", {}, &ignore_err);
+          mig_ok = mig_ok && exec_sql("ALTER TABLE clients__new RENAME TO clients", {}, &ignore_err);
+        }
+        if (need_cf_mig) {
+          mig_ok = mig_ok && exec_sql(
+            "CREATE TABLE client_files__new ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,"
+            "file_number TEXT NOT NULL,"
+            "file_sub TEXT NOT NULL DEFAULT '',"
+            "label TEXT NOT NULL DEFAULT '',"
+            "is_hidden INTEGER NOT NULL DEFAULT 0,"
+            "is_primary INTEGER NOT NULL DEFAULT 0,"
+            "sort_order INTEGER NOT NULL DEFAULT 0,"
+            "created_at TEXT DEFAULT CURRENT_TIMESTAMP)", {}, &ignore_err);
+          mig_ok = mig_ok && exec_sql(
+            "INSERT INTO client_files__new (id, client_id, file_number, file_sub, label, is_hidden, is_primary, sort_order, created_at) "
+            "SELECT id, client_id, file_number, file_sub, label, is_hidden, is_primary, sort_order, created_at FROM client_files",
+            {}, &ignore_err);
+          mig_ok = mig_ok && exec_sql("DROP TABLE client_files", {}, &ignore_err);
+          mig_ok = mig_ok && exec_sql("ALTER TABLE client_files__new RENAME TO client_files", {}, &ignore_err);
+          mig_ok = mig_ok && exec_sql("CREATE INDEX IF NOT EXISTS idx_client_files_cid ON client_files(client_id)", {}, &ignore_err);
+        }
+        if (mig_ok) exec_sql("COMMIT", {}, &ignore_err);
+        else exec_sql("ROLLBACK", {}, &ignore_err);
+      }
+      exec_sql("PRAGMA foreign_keys = ON", {}, &ignore_err);
+    }
   }
   for (const auto& idx_stmt : sql_compat::post_migration_index_statements()) {
     if (!exec_sql(idx_stmt, {}, &err_out)) {
@@ -1175,20 +1254,20 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
     return make_error(tax_err);
   }
 
-  auto dup_rows = query_rows("SELECT id FROM clients WHERE file_number = ? AND file_sub = ?",
-                             {DbParam::from_text(file_no), DbParam::from_text(file_sub)});
-  auto dup_sf = query_rows("SELECT id FROM client_files WHERE file_number = ? AND file_sub = ?",
-                           {DbParam::from_text(file_no), DbParam::from_text(file_sub)});
-  if (!dup_rows.empty() || !dup_sf.empty()) {
-    return make_error("رقم الملف مسجّل مسبقًا.");
-  }
-
-  // Enforce non-duplicate tax_number: attach additional file numbers with the same tax_number as sub-files of the existing client
+  // File numbers may repeat across different clients; only tax_number is unique per client.
+  // If tax_number already exists, attach additional file numbers as sub-files under that existing client.
   auto same_tax = query_rows("SELECT id, client_name, file_number, file_sub FROM clients WHERE tax_number = ? ORDER BY id ASC LIMIT 1",
                              {DbParam::from_text(tax)});
   if (!same_tax.empty()) {
     int64_t existing_cid = same_tax[0]["id"].as_int(0);
     std::string existing_name = same_tax[0]["client_name"].as_string();
+    auto same_client_file = query_rows(
+      "SELECT id FROM client_files WHERE client_id = ? AND file_number = ? AND file_sub = ?",
+      {DbParam::from_int(existing_cid), DbParam::from_text(file_no), DbParam::from_text(file_sub)});
+    if (!same_client_file.empty() ||
+        (same_tax[0]["file_number"].as_string() == file_no && same_tax[0]["file_sub"].as_string() == file_sub)) {
+      return make_error("رقم التسجيل الضريبي مسجّل مسبقًا للعميل «" + existing_name + "» بنفس رقم الملف.");
+    }
     auto ord_rows = query_rows("SELECT COALESCE(MAX(sort_order), 0) + 1 AS nxt FROM client_files WHERE client_id = ?",
                                {DbParam::from_int(existing_cid)});
     int64_t sf_ord = ord_rows.empty() ? 1 : ord_rows[0]["nxt"].as_int(1);
@@ -1278,13 +1357,6 @@ JsonValue DbEngine::update_client(int64_t client_id, const JsonValue& payload, c
   if (!sql_compat::validate_tax_number(tax_raw, tax, tax_err)) {
     return make_error(tax_err);
   }
-  auto dup_rows = query_rows("SELECT id FROM clients WHERE file_number = ? AND file_sub = ? AND id <> ?",
-                             {DbParam::from_text(file_no), DbParam::from_text(file_sub), DbParam::from_int(client_id)});
-  auto dup_sf = query_rows("SELECT id FROM client_files WHERE file_number = ? AND file_sub = ? AND NOT (client_id = ? AND is_primary = 1)",
-                           {DbParam::from_text(file_no), DbParam::from_text(file_sub), DbParam::from_int(client_id)});
-  if (!dup_rows.empty() || !dup_sf.empty()) {
-    return make_error("رقم الملف مسجّل مسبقًا لعميل أو ملف آخر.");
-  }
   auto dup_tax = query_rows("SELECT id, client_name FROM clients WHERE tax_number = ? AND id <> ?",
                             {DbParam::from_text(tax), DbParam::from_int(client_id)});
   if (!dup_tax.empty()) {
@@ -1371,9 +1443,9 @@ JsonValue DbEngine::add_client_file(int64_t client_id, const JsonValue& payload,
   std::string fs = sql_compat::normalize_digits(trim_str(payload.get("file_sub").as_string()));
   std::string lbl = trim_str(payload.get("label").as_string());
   if (fn.empty()) return make_error("أدخل رقم الملف.");
-  auto dup = query_rows("SELECT id FROM client_files WHERE file_number = ? AND file_sub = ?",
-                        {DbParam::from_text(fn), DbParam::from_text(fs)});
-  if (!dup.empty()) return make_error("رقم الملف مستخدم بالفعل.");
+  auto dup = query_rows("SELECT id FROM client_files WHERE client_id = ? AND file_number = ? AND file_sub = ?",
+                        {DbParam::from_int(client_id), DbParam::from_text(fn), DbParam::from_text(fs)});
+  if (!dup.empty()) return make_error("رقم الملف مسجّل بالفعل لهذا العميل.");
   int64_t fid = insert_returning_id(
     "INSERT INTO client_files (client_id, file_number, file_sub, label, is_hidden, is_primary, sort_order) VALUES (?, ?, ?, ?, 0, 0, 10)",
     {DbParam::from_int(client_id), DbParam::from_text(fn), DbParam::from_text(fs), DbParam::from_text(lbl)});
