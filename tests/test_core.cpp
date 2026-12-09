@@ -135,9 +135,11 @@ void test_sql_compat_and_tax_validation() {
   assert(pg1.find("ON CONFLICT DO NOTHING") != std::string::npos);
 
   auto stmts = sql_compat::sqlite_schema_statements();
-  assert(stmts.size() >= 18);
+  assert(stmts.size() >= 19);
   bool found_doc_date = false;
   bool found_national_id = false;
+  bool found_client_reports = false;
+  bool found_reports_idx = false;
   for (const auto& s : stmts) {
     assert(s.find("idx_documents_deleted") == std::string::npos);
     assert(s.find("UNIQUE(file_number, file_sub)") == std::string::npos);
@@ -150,16 +152,26 @@ void test_sql_compat_and_tax_validation() {
         s.find("doc_date TEXT") != std::string::npos) {
       found_doc_date = true;
     }
+    if (s.find("CREATE TABLE IF NOT EXISTS client_reports") != std::string::npos &&
+        s.find("category TEXT NOT NULL") != std::string::npos &&
+        s.find("created_by TEXT NOT NULL") != std::string::npos) {
+      found_client_reports = true;
+    }
+    if (s.find("idx_client_reports_cid") != std::string::npos) {
+      found_reports_idx = true;
+    }
   }
   assert(found_doc_date);
   assert(found_national_id);
+  assert(found_client_reports);
+  assert(found_reports_idx);
   auto post_idx = sql_compat::post_migration_index_statements();
   assert(!post_idx.empty());
   assert(post_idx[0].find("idx_documents_deleted") != std::string::npos);
 }
 
 void test_xlsx_compat() {
-  // 1. Template .xlsx roundtrip via parse_xlsx_bytes (8 client cols + 12 portal cols = 20 cols)
+  // 1. Template .xlsx roundtrip via parse_xlsx_bytes (9 client cols + 12 portal cols = 21 cols)
   auto tpl = xlsx_compat::generate_clients_template_xlsx_bytes();
   assert(tpl.size() > 200);
   assert(tpl[0] == 'P' && tpl[1] == 'K');
@@ -167,50 +179,52 @@ void test_xlsx_compat() {
   std::string err;
   assert(xlsx_compat::parse_xlsx_bytes(tpl, parsed, err));
   assert(parsed.size() == 1);
-  assert(parsed[0].size() == 20);
+  assert(parsed[0].size() == 21);
   assert(parsed[0][0] == "اسم العميل");
-  assert(parsed[0][1] == "رقم الملف");
-  assert(parsed[0][2] == "رقم التسجيل");
-  assert(parsed[0][3] == "رقم السجل");
-  assert(parsed[0][4] == "الرقم القومي");
-  assert(parsed[0][5] == "العنوان");
-  assert(parsed[0][6] == "النشاط");
-  assert(parsed[0][7] == "رقم التليفون");
-  assert(parsed[0][8] == "اسم مستخدم الضرائب العامة");
-  assert(parsed[0][9] == "كلمة سر الضرائب العامة");
-  assert(parsed[0][10] == "بريد الضرائب العامة");
-  assert(parsed[0][11] == "كلمة سر بريد الضرائب العامة");
-  assert(parsed[0][12] == "اسم مستخدم الساب");
-  assert(parsed[0][13] == "كلمة سر الساب");
-  assert(parsed[0][14] == "بريد الساب");
-  assert(parsed[0][15] == "كلمة سر بريد الساب");
-  assert(parsed[0][16] == "اسم مستخدم الفاتورة الإلكترونية");
-  assert(parsed[0][17] == "كلمة سر الفاتورة الإلكترونية");
-  assert(parsed[0][18] == "بريد الفاتورة الإلكترونية");
-  assert(parsed[0][19] == "كلمة سر بريد الفاتورة الإلكترونية");
+  assert(parsed[0][1] == "رقم الفصل (الملف)");
+  assert(parsed[0][2] == "الرقم الفرعي");
+  assert(parsed[0][3] == "رقم التسجيل");
+  assert(parsed[0][4] == "رقم السجل");
+  assert(parsed[0][5] == "الرقم القومي");
+  assert(parsed[0][6] == "العنوان");
+  assert(parsed[0][7] == "النشاط");
+  assert(parsed[0][8] == "رقم التليفون");
+  assert(parsed[0][9] == "اسم مستخدم الضرائب العامة");
+  assert(parsed[0][10] == "كلمة سر الضرائب العامة");
+  assert(parsed[0][11] == "بريد الضرائب العامة");
+  assert(parsed[0][12] == "كلمة سر بريد الضرائب العامة");
+  assert(parsed[0][13] == "اسم مستخدم الساب");
+  assert(parsed[0][14] == "كلمة سر الساب");
+  assert(parsed[0][15] == "بريد الساب");
+  assert(parsed[0][16] == "كلمة سر بريد الساب");
+  assert(parsed[0][17] == "اسم مستخدم الفاتورة الإلكترونية");
+  assert(parsed[0][18] == "كلمة سر الفاتورة الإلكترونية");
+  assert(parsed[0][19] == "بريد الفاتورة الإلكترونية");
+  assert(parsed[0][20] == "كلمة سر بريد الفاتورة الإلكترونية");
 
   auto col_map = xlsx_compat::detect_client_sheet_columns(parsed[0]);
   assert(col_map.has_header == true);
   assert(col_map.name == 0);
   assert(col_map.file == 1);
-  assert(col_map.tax == 2);
-  assert(col_map.comm == 3);
-  assert(col_map.national_id == 4);
-  assert(col_map.address == 5);
-  assert(col_map.activity == 6);
-  assert(col_map.phone == 7);
-  assert(col_map.tax_portal.user == 8);
-  assert(col_map.tax_portal.password == 9);
-  assert(col_map.tax_portal.email == 10);
-  assert(col_map.tax_portal.email_password == 11);
-  assert(col_map.sab_portal.user == 12);
-  assert(col_map.sab_portal.password == 13);
-  assert(col_map.sab_portal.email == 14);
-  assert(col_map.sab_portal.email_password == 15);
-  assert(col_map.einvoice_portal.user == 16);
-  assert(col_map.einvoice_portal.password == 17);
-  assert(col_map.einvoice_portal.email == 18);
-  assert(col_map.einvoice_portal.email_password == 19);
+  assert(col_map.file_sub == 2);
+  assert(col_map.tax == 3);
+  assert(col_map.comm == 4);
+  assert(col_map.national_id == 5);
+  assert(col_map.address == 6);
+  assert(col_map.activity == 7);
+  assert(col_map.phone == 8);
+  assert(col_map.tax_portal.user == 9);
+  assert(col_map.tax_portal.password == 10);
+  assert(col_map.tax_portal.email == 11);
+  assert(col_map.tax_portal.email_password == 12);
+  assert(col_map.sab_portal.user == 13);
+  assert(col_map.sab_portal.password == 14);
+  assert(col_map.sab_portal.email == 15);
+  assert(col_map.sab_portal.email_password == 16);
+  assert(col_map.einvoice_portal.user == 17);
+  assert(col_map.einvoice_portal.password == 18);
+  assert(col_map.einvoice_portal.email == 19);
+  assert(col_map.einvoice_portal.email_password == 20);
 
   // 2. Full client + portals export .xlsx roundtrip + XML escaping
   assert(xlsx_compat::xml_escape("A & B <C> \"D\" 'E'") == "A &amp; B &lt;C&gt; &quot;D&quot; &apos;E&apos;");
@@ -236,7 +250,8 @@ void test_xlsx_compat() {
   assert(exp_parsed.size() == 2);
   assert(exp_parsed[0].size() == 23);
   assert(exp_parsed[0][0] == "اسم العميل");
-  assert(exp_parsed[0][2] == "الفرعي");
+  assert(exp_parsed[0][1] == "رقم الفصل (الملف)");
+  assert(exp_parsed[0][2] == "الرقم الفرعي");
   assert(exp_parsed[0][5] == "الرقم القومي");
   assert(exp_parsed[1][0] == "شركة الأمل & النجاح");
   assert(exp_parsed[1][1] == "204");

@@ -822,6 +822,20 @@ bool DbEngine::is_admin_user(const std::string& actor_username) {
   return rows[0]["role"].as_string() == "admin" && rows[0]["is_active"].as_int(1) != 0;
 }
 
+bool DbEngine::has_user_permission(const std::string& actor_username, const std::string& perm_col) {
+  std::string clean = trim_str(actor_username);
+  if (clean.empty()) return false;
+  auto rows = query_rows("SELECT role, is_active, can_add, can_edit, can_delete, can_upload FROM users WHERE username = ?",
+                         {DbParam::from_text(clean)});
+  if (rows.empty()) return false;
+  if (rows[0]["is_active"].as_int(1) == 0) return false;
+  if (rows[0]["role"].as_string() == "admin") return true;
+  if (perm_col == "can_add" || perm_col == "can_edit" || perm_col == "can_delete" || perm_col == "can_upload") {
+    return rows[0][perm_col].as_int(0) != 0;
+  }
+  return true;
+}
+
 JsonValue DbEngine::get_runtime_info() const {
   std::lock_guard<std::recursive_mutex> lk(mu_);
   JsonValue ab = JsonValue::object();
@@ -989,7 +1003,7 @@ bool DbEngine::migrate_sqlite_to_postgres(const std::string& sqlite_path,
 
   const std::vector<std::string> tables = {
     "users", "clients", "client_files", "folders", "documents",
-    "document_text_index", "client_portals", "reminders", "user_clients",
+    "document_text_index", "client_portals", "client_reports", "reminders", "user_clients",
     "custom_client_fields", "client_custom_values", "audit_log", "user_presence"
   };
 
@@ -1252,8 +1266,13 @@ JsonValue DbEngine::get_client_details(int64_t client_id) {
   auto rows = query_rows("SELECT * FROM clients WHERE id = ?", {DbParam::from_int(client_id)});
   if (rows.empty()) return make_error("العميل غير موجود.");
 
-  auto files = query_rows("SELECT * FROM client_files WHERE client_id = ? ORDER BY is_primary DESC, sort_order ASC, id ASC",
-                          {DbParam::from_int(client_id)});
+  auto files = query_rows(
+    "SELECT cf.*, "
+    "(SELECT COUNT(*) FROM documents d LEFT JOIN folders fl ON fl.id = d.folder_id "
+    " WHERE d.client_id = cf.client_id AND COALESCE(d.is_deleted, 0) = 0 "
+    " AND (COALESCE(fl.file_id, 0) = cf.id OR (cf.is_primary = 1 AND (d.folder_id IS NULL OR COALESCE(fl.file_id, 0) = 0)))) AS docs_count "
+    "FROM client_files cf WHERE cf.client_id = ? ORDER BY cf.is_primary DESC, cf.sort_order ASC, cf.id ASC",
+    {DbParam::from_int(client_id)});
   auto custom_vals = query_rows("SELECT field_key, field_value FROM client_custom_values WHERE client_id = ?",
                                 {DbParam::from_int(client_id)});
 
@@ -1503,6 +1522,99 @@ JsonValue DbEngine::toggle_client_file_hidden(int64_t file_id, bool hidden, cons
   exec_sql("UPDATE client_files SET is_hidden = ? WHERE id = ?",
            {DbParam::from_int(hidden ? 1 : 0), DbParam::from_int(file_id)});
   log_action(actor_username, hidden ? "إخفاء ملف" : "إظهار ملف", "file_id=" + std::to_string(file_id));
+  bump_sync();
+  return make_ok();
+}
+
+JsonValue DbEngine::promote_client_file(int64_t client_id, int64_t file_id, const std::string& actor_username) {
+  if (!has_user_permission(actor_username, "can_edit")) {
+    return make_error("ليست لديك صلاحية تحويل الملف الفرعي إلى رئيسي.");
+  }
+  auto target_rows = query_rows(
+    "SELECT id, client_id, file_number, file_sub, label, is_primary FROM client_files WHERE id = ? AND client_id = ?",
+    {DbParam::from_int(file_id), DbParam::from_int(client_id)});
+  if (target_rows.empty()) {
+    return make_error("الملف المحدد غير موجود.");
+  }
+  if (target_rows[0]["is_primary"].as_int(0) != 0) {
+    return make_ok();
+  }
+
+  std::string new_fn = target_rows[0]["file_number"].as_string();
+  std::string new_fs = target_rows[0]["file_sub"].as_string();
+  std::string new_lbl = target_rows[0]["label"].as_string();
+
+  auto old_prims = query_rows(
+    "SELECT id, label FROM client_files WHERE client_id = ? AND is_primary = 1",
+    {DbParam::from_int(client_id)});
+  for (const auto& op : old_prims) {
+    int64_t old_pid = op.at("id").as_int(0);
+    if (old_pid > 0 && old_pid != file_id) {
+      // Preserve any legacy root/sub folders (file_id NULL/0) on the previous primary file before demoting it.
+      exec_sql("UPDATE folders SET file_id = ? WHERE client_id = ? AND COALESCE(file_id, 0) = 0",
+               {DbParam::from_int(old_pid), DbParam::from_int(client_id)});
+      std::string old_lbl = op.at("label").as_string();
+      if (old_lbl == "الملف الأساسي") old_lbl = "ملف فرعي";
+      exec_sql("UPDATE client_files SET is_primary = 0, sort_order = 10, label = ? WHERE id = ?",
+               {DbParam::from_text(old_lbl), DbParam::from_int(old_pid)});
+    }
+  }
+
+  if (new_lbl.empty() || new_lbl == "ملف فرعي") new_lbl = "الملف الأساسي";
+  exec_sql("UPDATE client_files SET is_primary = 1, is_hidden = 0, sort_order = 0, label = ? WHERE id = ?",
+           {DbParam::from_text(new_lbl), DbParam::from_int(file_id)});
+  exec_sql("UPDATE clients SET file_number = ?, file_sub = ? WHERE id = ?",
+           {DbParam::from_text(new_fn), DbParam::from_text(new_fs), DbParam::from_int(client_id)});
+
+  ensure_file_default_folders(client_id, file_id, true);
+  log_action(actor_username, "تحويل ملف فرعي لرئيسي", new_fn + (new_fs.empty() ? "" : "/" + new_fs));
+  bump_sync();
+  return make_ok();
+}
+
+JsonValue DbEngine::delete_client_file(int64_t client_id, int64_t file_id, const std::string& actor_username) {
+  if (!has_user_permission(actor_username, "can_delete")) {
+    return make_error("ليست لديك صلاحية حذف الملف الفرعي.");
+  }
+  auto target_rows = query_rows(
+    "SELECT id, client_id, file_number, file_sub, is_primary FROM client_files WHERE id = ? AND client_id = ?",
+    {DbParam::from_int(file_id), DbParam::from_int(client_id)});
+  if (target_rows.empty()) {
+    return make_error("الملف المحدد غير موجود.");
+  }
+  if (target_rows[0]["is_primary"].as_int(0) != 0) {
+    return make_error("لا يمكن حذف الملف الرئيسي للعميل. يمكنك تحويل ملف فرعي آخر إلى رئيسي أولًا.");
+  }
+
+  auto doc_cnt = query_rows(
+    "SELECT COUNT(*) AS cnt FROM documents d INNER JOIN folders f ON f.id = d.folder_id "
+    "WHERE d.client_id = ? AND COALESCE(f.file_id, 0) = ? AND COALESCE(d.is_deleted, 0) = 0",
+    {DbParam::from_int(client_id), DbParam::from_int(file_id)});
+  int64_t docs = doc_cnt.empty() ? 0 : doc_cnt[0]["cnt"].as_int(0);
+  if (docs > 0) {
+    return make_error("لا يمكن حذف الملف الفرعي لأنه يحتوي على مستندات (" + std::to_string(docs) + "). احذف المستندات أو انقلها أولًا.");
+  }
+
+  // Delete empty folders belonging to this subfile (deepest children first)
+  auto file_folders = query_rows(
+    "SELECT id FROM folders WHERE client_id = ? AND COALESCE(file_id, 0) = ? ORDER BY COALESCE(parent_id, 0) DESC, id DESC",
+    {DbParam::from_int(client_id), DbParam::from_int(file_id)});
+  for (const auto& ff : file_folders) {
+    int64_t fid = ff.at("id").as_int(0);
+    exec_sql("UPDATE documents SET folder_id = NULL WHERE folder_id = ? AND COALESCE(is_deleted, 0) <> 0",
+             {DbParam::from_int(fid)});
+    exec_sql("DELETE FROM folders WHERE id = ?", {DbParam::from_int(fid)});
+  }
+
+  std::string err;
+  if (!exec_sql("DELETE FROM client_files WHERE id = ? AND client_id = ?",
+                {DbParam::from_int(file_id), DbParam::from_int(client_id)}, &err)) {
+    return make_error(err.empty() ? "تعذر حذف الملف الفرعي." : err);
+  }
+
+  std::string fn = target_rows[0]["file_number"].as_string();
+  std::string fs = target_rows[0]["file_sub"].as_string();
+  log_action(actor_username, "حذف ملف فرعي", fn + (fs.empty() ? "" : "/" + fs));
   bump_sync();
   return make_ok();
 }
@@ -1958,6 +2070,135 @@ JsonValue DbEngine::save_client_portal(int64_t client_id, const JsonValue& paylo
   return make_ok();
 }
 
+namespace {
+bool is_valid_report_category(const std::string& cat) {
+  return cat == "tax" || cat == "register" || cat == "chamber" || cat == "insurance" || cat == "inventory";
+}
+} // namespace
+
+JsonValue DbEngine::list_client_reports(int64_t client_id, const std::string& category) {
+  if (client_id <= 0) return make_error("العميل غير محدد.");
+  std::string clean_cat = trim_str(category);
+
+  std::string sql =
+    "SELECT id, client_id, category, report_title, report_body, created_by, created_at, updated_by, updated_at "
+    "FROM client_reports WHERE client_id = ? ";
+  std::vector<DbParam> params{DbParam::from_int(client_id)};
+  if (!clean_cat.empty()) {
+    sql += "AND category = ? ";
+    params.push_back(DbParam::from_text(clean_cat));
+  }
+  sql += "ORDER BY created_at DESC, id DESC";
+
+  auto rows = query_rows(sql, params);
+  JsonValue arr = JsonValue::array();
+  for (auto& r : rows) arr.as_array_mut().push_back(JsonValue(r));
+
+  // Build per-category summary for the overview cards
+  auto all_rows = clean_cat.empty()
+    ? rows
+    : query_rows("SELECT id, client_id, category, report_title, report_body, created_by, created_at, updated_by, updated_at "
+                 "FROM client_reports WHERE client_id = ? ORDER BY created_at DESC, id DESC",
+                 {DbParam::from_int(client_id)});
+
+  JsonValue summary = JsonValue::object();
+  const char* cats[] = {"tax", "register", "chamber", "insurance", "inventory"};
+  for (const char* ck : cats) {
+    JsonValue s = JsonValue::object();
+    s["count"] = static_cast<int64_t>(0);
+    s["latest_created_by"] = "";
+    s["latest_created_at"] = "";
+    s["latest_title"] = "";
+    s["latest_preview"] = "";
+    summary[ck] = s;
+  }
+  for (const auto& r : all_rows) {
+    std::string ck = r.at("category").as_string();
+    if (!is_valid_report_category(ck)) continue;
+    JsonValue& s = summary[ck];
+    int64_t cur_cnt = s.get("count").as_int(0);
+    if (cur_cnt == 0) {
+      s["latest_created_by"] = r.at("created_by").as_string();
+      s["latest_created_at"] = r.at("created_at").as_string();
+      s["latest_title"] = r.at("report_title").as_string();
+      std::string body = trim_str(r.at("report_body").as_string());
+      s["latest_preview"] = body.size() > 140 ? body.substr(0, 140) : body;
+    }
+    s["count"] = cur_cnt + 1;
+  }
+
+  JsonValue res = make_ok();
+  res["reports"] = arr;
+  res["summary"] = summary;
+  return res;
+}
+
+JsonValue DbEngine::add_client_report(int64_t client_id, const JsonValue& payload, const std::string& actor_username) {
+  if (client_id <= 0) return make_error("العميل غير محدد.");
+  std::string cat = trim_str(payload.get("category").as_string());
+  if (!is_valid_report_category(cat)) return make_error("نوع التقرير غير صالح.");
+  std::string title = trim_str(payload.get("report_title").as_string());
+  std::string body = trim_str(payload.get("report_body").as_string());
+  if (body.empty()) return make_error("اكتب تفاصيل ما حدث في التقرير قبل الحفظ.");
+
+  std::string creator = trim_str(actor_username);
+  if (creator.empty()) creator = "system";
+  std::string ts = now_iso();
+
+  std::string err;
+  int64_t rid = insert_returning_id(
+    "INSERT INTO client_reports (client_id, category, report_title, report_body, created_by, created_at) "
+    "VALUES (?, ?, ?, ?, ?, ?)",
+    {DbParam::from_int(client_id), DbParam::from_text(cat), DbParam::from_text(title),
+     DbParam::from_text(body), DbParam::from_text(creator), DbParam::from_text(ts)},
+    &err);
+  if (rid <= 0) return make_error(err.empty() ? "تعذر حفظ التقرير." : err);
+
+  log_action(creator, "إضافة تقرير عميل", cat + " (ID=" + std::to_string(rid) + ")");
+  bump_sync();
+
+  JsonValue res = make_ok();
+  res["report_id"] = rid;
+  res["created_by"] = creator;
+  res["created_at"] = ts;
+  return res;
+}
+
+JsonValue DbEngine::update_client_report(int64_t report_id, const JsonValue& payload, const std::string& actor_username) {
+  if (report_id <= 0) return make_error("التقرير غير محدد.");
+  auto existing = query_rows("SELECT id, created_by FROM client_reports WHERE id = ?", {DbParam::from_int(report_id)});
+  if (existing.empty()) return make_error("التقرير غير موجود.");
+  if (!has_user_permission(actor_username, "can_edit") &&
+      existing[0]["created_by"].as_string() != trim_str(actor_username)) {
+    return make_error("ليست لديك صلاحية تعديل هذا التقرير.");
+  }
+
+  std::string title = trim_str(payload.get("report_title").as_string());
+  std::string body = trim_str(payload.get("report_body").as_string());
+  if (body.empty()) return make_error("محتوى التقرير لا يمكن أن يكون فارغًا.");
+
+  std::string editor = trim_str(actor_username);
+  if (editor.empty()) editor = "system";
+  std::string ts = now_iso();
+  exec_sql("UPDATE client_reports SET report_title = ?, report_body = ?, updated_by = ?, updated_at = ? WHERE id = ?",
+           {DbParam::from_text(title), DbParam::from_text(body), DbParam::from_text(editor),
+            DbParam::from_text(ts), DbParam::from_int(report_id)});
+  log_action(editor, "تعديل تقرير عميل", "ID=" + std::to_string(report_id));
+  bump_sync();
+  return make_ok();
+}
+
+JsonValue DbEngine::delete_client_report(int64_t report_id, const std::string& actor_username) {
+  if (report_id <= 0) return make_error("التقرير غير محدد.");
+  if (!has_user_permission(actor_username, "can_delete")) {
+    return make_error("ليست لديك صلاحية حذف التقارير.");
+  }
+  exec_sql("DELETE FROM client_reports WHERE id = ?", {DbParam::from_int(report_id)});
+  log_action(actor_username, "حذف تقرير عميل", "ID=" + std::to_string(report_id));
+  bump_sync();
+  return make_ok();
+}
+
 JsonValue DbEngine::list_reminders(int64_t client_id) {
   auto rows = query_rows("SELECT * FROM reminders WHERE client_id = ? ORDER BY done ASC, due_date ASC",
                          {DbParam::from_int(client_id)});
@@ -2195,6 +2436,7 @@ JsonValue DbEngine::create_backup(const std::string& dest_file, const std::strin
   tables["documents"] = dump_table("SELECT * FROM documents ORDER BY id ASC");
   tables["document_text_index"] = dump_table("SELECT * FROM document_text_index ORDER BY doc_id ASC");
   tables["client_portals"] = dump_table("SELECT * FROM client_portals ORDER BY id ASC");
+  tables["client_reports"] = dump_table("SELECT * FROM client_reports ORDER BY id ASC");
   tables["reminders"] = dump_table("SELECT * FROM reminders ORDER BY id ASC");
   tables["user_clients"] = dump_table("SELECT * FROM user_clients ORDER BY user_id ASC, client_id ASC");
   tables["custom_client_fields"] = dump_table("SELECT * FROM custom_client_fields ORDER BY id ASC");
@@ -2466,7 +2708,7 @@ JsonValue DbEngine::restore_backup(const std::string& backup_file, const std::st
 
   const std::vector<std::string> delete_order = {
     "document_text_index", "documents", "folders", "client_files",
-    "client_portals", "reminders", "user_clients",
+    "client_portals", "client_reports", "reminders", "user_clients",
     "client_custom_values", "custom_client_fields", "audit_log", "clients"
   };
   for (const auto& tbl : delete_order) {
@@ -2482,7 +2724,7 @@ JsonValue DbEngine::restore_backup(const std::string& backup_file, const std::st
 
   const std::vector<std::string> insert_order = {
     "users", "clients", "client_files", "folders", "documents",
-    "document_text_index", "client_portals", "reminders", "user_clients",
+    "document_text_index", "client_portals", "client_reports", "reminders", "user_clients",
     "custom_client_fields", "client_custom_values", "audit_log"
   };
 

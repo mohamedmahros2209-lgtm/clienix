@@ -330,6 +330,8 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
   if (method == "save_clients_order") return state.db.save_clients_order(p.get("ids"));
   if (method == "add_client_file") return state.db.add_client_file(p.get("client_id").as_int(), p, state.active_user);
   if (method == "toggle_file_hidden") return state.db.toggle_client_file_hidden(p.get("file_id").as_int(), p.get("hidden").as_bool(), state.active_user);
+  if (method == "promote_client_file") return state.db.promote_client_file(p.get("client_id").as_int(), p.get("file_id").as_int(), state.active_user);
+  if (method == "delete_client_file") return state.db.delete_client_file(p.get("client_id").as_int(), p.get("file_id").as_int(), state.active_user);
 
   // Custom fields
   if (method == "list_custom_fields") return state.db.list_custom_fields();
@@ -392,9 +394,13 @@ clienix::JsonValue dispatch_rpc(AppState& state, const clienix::JsonValue& req) 
     return JsonValue(JsonObject{{"ok", true}});
   }
 
-  // Portals & Reminders
+  // Portals & Client Reports & Reminders
   if (method == "list_portals") return state.db.list_client_portals(p.get("client_id").as_int());
   if (method == "save_portal") return state.db.save_client_portal(p.get("client_id").as_int(), p, state.active_user);
+  if (method == "list_client_reports") return state.db.list_client_reports(p.get("client_id").as_int(), p.get("category").as_string());
+  if (method == "add_client_report") return state.db.add_client_report(p.get("client_id").as_int(), p, state.active_user);
+  if (method == "update_client_report") return state.db.update_client_report(p.get("report_id").as_int(), p, state.active_user);
+  if (method == "delete_client_report") return state.db.delete_client_report(p.get("report_id").as_int(), state.active_user);
   if (method == "list_reminders") return state.db.list_reminders(p.get("client_id").as_int());
   if (method == "list_upcoming_reminders") return state.db.list_upcoming_reminders(state.active_user);
   if (method == "add_reminder") return state.db.add_reminder(p.get("client_id").as_int(), p.get("title").as_string(), p.get("due_date").as_string(), state.active_user);

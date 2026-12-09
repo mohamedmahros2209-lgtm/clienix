@@ -1,6 +1,6 @@
 -- ============================================================================
 -- CLIENIX v1.0.3 (C++ Edition) - PostgreSQL 17 / 18 Full Schema Script
--- يبني قاعدة البيانات الكاملة المتوافقة 100% مع برنامج CLIENIX (14 جدولًا + الفهارس)
+-- يبني قاعدة البيانات الكاملة المتوافقة 100% مع برنامج CLIENIX (15 جدولًا + الفهارس)
 -- غيّر كلمة المرور 'CLIENIX_StrongPass_2026' إلى كلمة مرور قوية من اختيارك قبل التنفيذ
 --
 -- طريقة التشغيل الموصى بها (عبر psql بأمر واحد):
@@ -198,6 +198,19 @@ CREATE TABLE IF NOT EXISTS user_presence (
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 15. جدول تقارير العميل (الضرائب، السجل التجاري، الغرفة التجارية، التأمينات، الحصر)
+CREATE TABLE IF NOT EXISTS client_reports (
+    id SERIAL PRIMARY KEY,
+    client_id INTEGER NOT NULL REFERENCES clients (id) ON DELETE CASCADE,
+    category TEXT NOT NULL,
+    report_title TEXT NOT NULL DEFAULT '',
+    report_body TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT '';
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE clients ALTER COLUMN commercial_register SET DEFAULT '';
@@ -217,6 +230,7 @@ CREATE INDEX IF NOT EXISTS idx_documents_year ON documents (doc_year);
 CREATE INDEX IF NOT EXISTS idx_client_files_cid ON client_files (client_id);
 CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders (client_id, done, due_date);
 CREATE INDEX IF NOT EXISTS idx_audit_username ON audit_log (username);
+CREATE INDEX IF NOT EXISTS idx_client_reports_cid ON client_reports (client_id, category);
 
 RESET ROLE;
 

@@ -277,11 +277,23 @@ inline std::vector<std::string> sqlite_schema_statements() {
     "device_name TEXT NOT NULL DEFAULT '',"
     "updated_at TEXT DEFAULT CURRENT_TIMESTAMP)",
 
+    "CREATE TABLE IF NOT EXISTS client_reports ("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    "client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,"
+    "category TEXT NOT NULL,"
+    "report_title TEXT NOT NULL DEFAULT '',"
+    "report_body TEXT NOT NULL,"
+    "created_by TEXT NOT NULL,"
+    "created_at TEXT NOT NULL,"
+    "updated_by TEXT NOT NULL DEFAULT '',"
+    "updated_at TEXT NOT NULL DEFAULT '')",
+
     "CREATE INDEX IF NOT EXISTS idx_documents_client_folder ON documents(client_id, folder_id)",
     "CREATE INDEX IF NOT EXISTS idx_documents_year ON documents(doc_year)",
     "CREATE INDEX IF NOT EXISTS idx_client_files_cid ON client_files(client_id)",
     "CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(client_id, done, due_date)",
-    "CREATE INDEX IF NOT EXISTS idx_audit_username ON audit_log(username)"
+    "CREATE INDEX IF NOT EXISTS idx_audit_username ON audit_log(username)",
+    "CREATE INDEX IF NOT EXISTS idx_client_reports_cid ON client_reports(client_id, category)"
   };
 }
 

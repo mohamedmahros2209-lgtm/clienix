@@ -2,7 +2,7 @@
   const DEFAULT_HIDDEN_COLUMNS = ['address', 'contact_person'];
 
   const BUILTIN_COLUMNS = [
-    { key: 'file', label: 'رقم الملف (الرئيسي / الفرعي)' },
+    { key: 'file', label: 'رقم الملف (رقم الفصل / الرقم الفرعي)' },
     { key: 'tax_number', label: 'التسجيل الضريبي' },
     { key: 'commercial_register', label: 'السجل التجاري' },
     { key: 'national_id', label: 'الرقم القومي' },
@@ -578,8 +578,8 @@
           <tr>
             <th>م</th>
             <th>اسم العميل</th>
-            <th>رقم الملف</th>
-            <th>الفرعي</th>
+            <th>رقم الفصل</th>
+            <th>الرقم الفرعي</th>
             <th>رقم التسجيل</th>
             <th>رقم السجل</th>
             <th>الرقم القومي</th>
@@ -1296,7 +1296,7 @@
     if (mainSub) parts.push(`<span dir="ltr">${escapeHtml(mainSub)}</span>`);
     extras.forEach((f) => {
       const code = `${f.file_number || ''}${f.file_sub ? '/' + f.file_sub : ''}`;
-      parts.push(`<span class="clx-subfile-tag" dir="ltr" title="${escapeHtml(f.label || 'ملف فرعي')}">${escapeHtml(code)}</span>`);
+      parts.push(`<span class="clx-subfile-tag" dir="ltr" title="ملف فرعي: ${escapeHtml(f.label || 'ملف فرعي')}">فرعي: ${escapeHtml(code)}</span>`);
     });
     return `<div class="clx-subfile-list">${parts.join('')}</div>`;
   }
@@ -1643,8 +1643,8 @@
                 <input id="cs-activity" class="clx-input" placeholder="ابحث بالنشاط..." value="${escapeHtml(state.searchFilters.activity)}" />
               </div>
               <div class="clx-field">
-                <label for="cs-file-main">رقم الملف الرئيسي</label>
-                <input id="cs-file-main" class="clx-input" dir="ltr" placeholder="رقم الملف الرئيسي..." value="${escapeHtml(state.searchFilters.fileMain)}" />
+                <label for="cs-file-main">رقم الفصل / الملف</label>
+                <input id="cs-file-main" class="clx-input" dir="ltr" placeholder="رقم الفصل أو الملف..." value="${escapeHtml(state.searchFilters.fileMain)}" />
               </div>
             </div>
             <div style="display:flex;justify-content:flex-end;margin-top:8px;">
@@ -1677,7 +1677,7 @@
                   ${visibleCustom.map((f) => `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="${escapeHtml(f.field_key)}" data-col-label="${escapeHtml(f.label)}" data-sort-key="cf:${escapeHtml(f.field_key)}">${escapeHtml(f.label)} <span class="clx-sort-ind" aria-hidden="true"></span></th>`).join('')}
                   <th ${rowSpanAttr}>إجراءات</th>
                 </tr>
-                ${showFile ? `<tr><th class="clx-th-sortable" data-sort-key="file_number">الرئيسي <span class="clx-sort-ind" aria-hidden="true"></span></th><th class="clx-th-sortable" data-sort-key="file_sub">الفرعي <span class="clx-sort-ind" aria-hidden="true"></span></th></tr>` : ''}
+                ${showFile ? `<tr><th class="clx-th-sortable" data-sort-key="file_number">رقم الفصل <span class="clx-sort-ind" aria-hidden="true"></span></th><th class="clx-th-sortable" data-sort-key="file_sub">الرقم الفرعي <span class="clx-sort-ind" aria-hidden="true"></span></th></tr>` : ''}
               </thead>
               <tbody id="clients-tbody"></tbody>
             </table>
@@ -2008,8 +2008,8 @@
     openModal(existing ? 'تعديل بيانات العميل' : 'إضافة عميل جديد', `
       <div class="clx-form-grid">
         <div class="clx-field clx-col-span-2"><label>اسم العميل</label><input id="cm-name" class="clx-input" value="${escapeHtml(c.client_name)}" /></div>
-        <div class="clx-field"><label>رقم الملف (الرئيسي)</label><input id="cm-file" class="clx-input" dir="ltr" value="${escapeHtml(c.file_number)}" /></div>
-        <div class="clx-field"><label>الفرعي</label><input id="cm-sub" class="clx-input" dir="ltr" value="${escapeHtml(c.file_sub)}" /></div>
+        <div class="clx-field"><label>رقم الفصل (رقم الملف)</label><input id="cm-file" class="clx-input" dir="ltr" placeholder="مثال: 571" value="${escapeHtml(c.file_number)}" /></div>
+        <div class="clx-field"><label>الرقم الفرعي (داخل الفصل)</label><input id="cm-sub" class="clx-input" dir="ltr" placeholder="مثال: 5" value="${escapeHtml(c.file_sub)}" /></div>
         <div class="clx-field"><label>التسجيل الضريبي (9 أرقام)</label><input id="cm-tax" class="clx-input" dir="ltr" value="${escapeHtml(c.tax_number)}" /></div>
         <div class="clx-field"><label>السجل التجاري (اختياري)</label><input id="cm-comm" class="clx-input" dir="ltr" value="${escapeHtml(c.commercial_register)}" /></div>
         <div class="clx-field"><label>الرقم القومي</label><input id="cm-nat" class="clx-input" dir="ltr" value="${escapeHtml(c.national_id)}" /></div>
@@ -2174,15 +2174,21 @@
     const canUpload = perm('can_upload');
     const isAdmin = state.user?.role === 'admin';
 
+    const showFileActions = canEdit || canDelete;
+
     main.innerHTML = `
       <div class="clx-panel">
         <div class="clx-toolbar">
           <div>
             <h2 style="margin:0;">${escapeHtml(client.client_name)}</h2>
-            <div style="font-size:12px;color:var(--clx-ink-muted);margin-top:4px;">ملف ${escapeHtml(client.file_number)}${client.file_sub ? ' / ' + escapeHtml(client.file_sub) : ''} · إجمالي المستندات ${Number(client.docs_total || 0)}</div>
+            <div style="font-size:12px;color:var(--clx-ink-muted);margin-top:4px;">فصل ${escapeHtml(client.file_number)}${client.file_sub ? ' / فرعي ' + escapeHtml(client.file_sub) : ''} · إجمالي المستندات ${Number(client.docs_total || 0)}</div>
           </div>
           <div class="clx-toolbar-group">
             <button type="button" class="clx-btn clx-btn-secondary" id="back-to-clients">رجوع للعملاء</button>
+            <button type="button" class="clx-btn clx-btn-secondary" id="open-reports-btn">
+              <span class="clx-ico"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg></span>
+              <span>تقارير</span>
+            </button>
             <button type="button" class="clx-btn clx-btn-secondary" id="open-portals-btn">المنظومة الإلكترونية</button>
             ${canUpload ? '<button type="button" class="clx-btn clx-btn-primary" id="client-upload-doc-btn">+ رفع مستند</button>' : ''}
             ${canEdit ? '<button type="button" class="clx-btn clx-btn-secondary" id="edit-client-btn">تعديل العميل</button>' : ''}
@@ -2191,6 +2197,8 @@
         </div>
         <div class="clx-info-grid">
           ${infoItem('اسم العميل', client.client_name)}
+          ${infoItem('رقم الفصل (الملف)', client.file_number, true)}
+          ${infoItem('الرقم الفرعي (داخل الفصل)', client.file_sub, true)}
           ${infoItem('العنوان', client.address)}
           ${infoItem('رقم الهاتف', client.phone, true)}
           ${infoItem('المسؤول / جهة الاتصال', client.contact_person)}
@@ -2210,19 +2218,28 @@
         </div>
         <div class="clx-table-wrap">
           <table class="clx-table clx-table-grid">
-            <thead><tr><th>النوع</th><th>رقم الملف</th><th>الفرعي</th><th>الوصف</th><th>الحالة</th>${canEdit ? '<th>إجراء</th>' : ''}</tr></thead>
+            <thead><tr><th>النوع</th><th>رقم الفصل</th><th>الرقم الفرعي</th><th>الوصف</th><th>المستندات</th><th>الحالة</th>${showFileActions ? '<th>إجراءات</th>' : ''}</tr></thead>
             <tbody>
-              ${(client.files || []).length === 0 ? `<tr><td colspan="${canEdit ? 6 : 5}" style="text-align:center;padding:14px;">لا توجد ملفات مسجلة.</td></tr>` :
+              ${(client.files || []).length === 0 ? `<tr><td colspan="${showFileActions ? 7 : 6}" style="text-align:center;padding:14px;">لا توجد ملفات مسجلة.</td></tr>` :
                 (client.files || []).map((f) => {
                   const isPrim = Number(f.is_primary) === 1;
                   const isHid = Number(f.is_hidden) === 1;
+                  const docsCount = Number(f.docs_count || 0);
+                  const fileCode = `${f.file_number || ''}${f.file_sub ? '/' + f.file_sub : ''}`;
                   return `<tr>
                     <td><span class="clx-badge ${isPrim ? 'clx-badge-cyan' : 'clx-badge-amber'}">${isPrim ? 'رئيسي' : 'فرعي'}</span></td>
                     <td dir="ltr"><strong>${escapeHtml(f.file_number)}</strong></td>
                     <td dir="ltr">${escapeHtml(f.file_sub || '—')}</td>
                     <td>${escapeHtml(f.label || (isPrim ? 'الملف الأساسي' : 'ملف فرعي'))}</td>
+                    <td><span class="clx-badge clx-badge-cyan">${docsCount} مستند</span></td>
                     <td>${isHid ? '<span class="clx-badge clx-badge-rose">مخفي</span>' : '<span class="clx-badge clx-badge-emerald">ظاهر</span>'}</td>
-                    ${canEdit ? `<td>${isPrim ? '—' : `<button type="button" class="clx-btn clx-btn-secondary toggle-sf-btn" data-fid="${f.id}" data-hid="${isHid ? 0 : 1}">${isHid ? 'إظهار' : 'إخفاء'}</button>`}</td>` : ''}
+                    ${showFileActions ? `<td>${isPrim ? '—' : `
+                      <div class="clx-file-actions">
+                        ${canEdit ? `<button type="button" class="clx-btn clx-btn-secondary toggle-sf-btn" data-fid="${f.id}" data-hid="${isHid ? 0 : 1}">${isHid ? 'إظهار' : 'إخفاء'}</button>` : ''}
+                        ${canEdit ? `<button type="button" class="clx-btn clx-btn-primary promote-sf-btn" data-fid="${f.id}" data-code="${escapeHtml(fileCode)}">تحويل لرئيسي</button>` : ''}
+                        ${canDelete ? `<button type="button" class="clx-btn clx-btn-danger delete-sf-btn" data-fid="${f.id}" data-docs="${docsCount}" data-code="${escapeHtml(fileCode)}" ${docsCount > 0 ? 'disabled title="لا يمكن حذف الملف الفرعي لوجود مستندات داخله"' : ''}>حذف</button>` : ''}
+                      </div>
+                    `}</td>` : ''}
                   </tr>`;
                 }).join('')}
             </tbody>
@@ -2271,15 +2288,16 @@
     void renderClientReminders(clientId);
 
     document.getElementById('back-to-clients').onclick = () => renderWorkspace();
+    document.getElementById('open-reports-btn').onclick = () => openClientReportsView(client);
     document.getElementById('open-portals-btn').onclick = () => openPortalsView(client);
     const addSfBtn = document.getElementById('add-subfile-btn');
     if (addSfBtn) {
       addSfBtn.onclick = () => {
         openModal('إضافة ملف فرعي للعميل', `
           <div class="clx-form-grid">
-            <div class="clx-field"><label>رقم الملف</label><input id="sf-num" class="clx-input" dir="ltr" placeholder="رقم الملف الجديد..." /></div>
-            <div class="clx-field"><label>الفرعي (اختياري)</label><input id="sf-sub" class="clx-input" dir="ltr" placeholder="رقم فرعي إن وجد..." /></div>
-            <div class="clx-field clx-col-span-2"><label>الوصف / التسمية</label><input id="sf-lbl" class="clx-input" placeholder="مثال: فرع الإسكندرية / نشاط إضافي..." /></div>
+            <div class="clx-field"><label>رقم الفصل (رقم الملف)</label><input id="sf-num" class="clx-input" dir="ltr" placeholder="مثال: 571" /></div>
+            <div class="clx-field"><label>الرقم الفرعي (داخل الفصل)</label><input id="sf-sub" class="clx-input" dir="ltr" placeholder="مثال: 5" /></div>
+            <div class="clx-field clx-col-span-2"><label>الوصف / التسمية</label><input id="sf-lbl" class="clx-input" placeholder="مثال: سيارة / فرع الإسكندرية / نشاط إضافي..." /></div>
           </div>
           <div class="clx-modal-footer"><button type="button" class="clx-btn clx-btn-primary" id="sf-save-btn">حفظ الملف الفرعي</button></div>
         `, () => {
@@ -2305,6 +2323,51 @@
       b.onclick = async () => {
         await callBackend('toggle_file_hidden', { file_id: Number(b.getAttribute('data-fid')), hidden: b.getAttribute('data-hid') === '1' });
         void openClientWorkspace(clientId);
+      };
+    });
+    document.querySelectorAll('.promote-sf-btn').forEach((b) => {
+      b.onclick = () => {
+        const fid = Number(b.getAttribute('data-fid'));
+        const code = b.getAttribute('data-code') || '';
+        askConfirm(
+          'تحويل ملف فرعي إلى رئيسي',
+          `سيتم تحويل الملف (${code}) ليصبح هو الملف الرئيسي للعميل، مع تحويل الملف الرئيسي الحالي إلى ملف فرعي والاحتفاظ بكافة المجلدات والمستندات. هل تريد المتابعة؟`,
+          'تحويل لرئيسي',
+          async () => {
+            const res = await callBackend('promote_client_file', { client_id: clientId, file_id: fid });
+            if (res && res.ok) {
+              showToast(`تم تحويل الملف (${code}) إلى الملف الرئيسي بنجاح.`);
+              void openClientWorkspace(clientId);
+            } else {
+              showToast((res && res.error) || 'تعذر تحويل الملف.');
+            }
+          }
+        );
+      };
+    });
+    document.querySelectorAll('.delete-sf-btn').forEach((b) => {
+      b.onclick = () => {
+        const fid = Number(b.getAttribute('data-fid'));
+        const docs = Number(b.getAttribute('data-docs') || 0);
+        const code = b.getAttribute('data-code') || '';
+        if (docs > 0) {
+          showToast(`لا يمكن حذف الملف الفرعي (${code}) لوجود ${docs} مستند داخله.`);
+          return;
+        }
+        askConfirm(
+          'حذف الملف الفرعي',
+          `سيتم حذف الملف الفرعي (${code}) ومجلداته الفارغة نهائيًا. هل أنت متأكد؟`,
+          'حذف الملف الفرعي',
+          async () => {
+            const res = await callBackend('delete_client_file', { client_id: clientId, file_id: fid });
+            if (res && res.ok) {
+              showToast(`تم حذف الملف الفرعي (${code}).`);
+              void openClientWorkspace(clientId);
+            } else {
+              showToast((res && res.error) || 'تعذر حذف الملف الفرعي.');
+            }
+          }
+        );
       };
     });
     const clUpBtn = document.getElementById('client-upload-doc-btn');
@@ -2548,6 +2611,228 @@
         } else {
           showToast((res && res.error) || 'تعذر الحفظ.');
         }
+      };
+    });
+  }
+
+  const REPORT_CATEGORIES = [
+    {
+      key: 'tax',
+      label: 'تقارير الضرائب',
+      desc: 'متابعة المأمورية والفحص الضريبي والإقرارات وما تم من إجراءات',
+      badge: 'clx-badge-cyan',
+      icon: '<svg viewBox="0 0 24 24"><path d="M12 2v20"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>',
+    },
+    {
+      key: 'register',
+      label: 'تقارير السجل',
+      desc: 'تسجيل وتجديد وتعديل بيانات السجل التجاري والمتابعة',
+      badge: 'clx-badge-emerald',
+      icon: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10"/><path d="M7 12h10"/><path d="M7 16h6"/></svg>',
+    },
+    {
+      key: 'chamber',
+      label: 'تقارير الغرفة',
+      desc: 'شهادات واشتراكات الغرفة التجارية والمزاولة',
+      badge: 'clx-badge-amber',
+      icon: '<svg viewBox="0 0 24 24"><path d="M3 21h18"/><path d="M5 21V7l8-4v18"/><path d="M19 21V11l-6-4"/><path d="M9 9v.01"/><path d="M9 12v.01"/><path d="M9 15v.01"/></svg>',
+    },
+    {
+      key: 'insurance',
+      label: 'تقارير التأمينات',
+      desc: 'استمارات التأمينات الاجتماعية والمعاينات والموقف التأميني',
+      badge: 'clx-badge-cyan',
+      icon: '<svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+    },
+    {
+      key: 'inventory',
+      label: 'تقارير الحصر',
+      desc: 'محاضر الحصر والمعاينة الميدانية وملاحظات المندوب',
+      badge: 'clx-badge-rose',
+      icon: '<svg viewBox="0 0 24 24"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="m9 14 2 2 4-4"/></svg>',
+    },
+  ];
+
+  async function openClientReportsView(client) {
+    const r = await callBackend('list_client_reports', { client_id: client.id, category: '' });
+    const summary = (r && r.summary) || {};
+    const main = document.getElementById('workspace-main');
+    main.innerHTML = `
+      <div class="clx-panel">
+        <div class="clx-toolbar">
+          <div>
+            <h2 style="margin:0;">تقارير العميل › ${escapeHtml(client.client_name)}</h2>
+            <div style="font-size:12px;color:var(--clx-ink-muted);margin-top:4px;">اختر نوع التقرير لفتح صفحته وتسجيل ما تم، ويظهر اسم المستخدم وتاريخ الإضافة تلقائيًا على كل قسم.</div>
+          </div>
+          <button type="button" class="clx-btn clx-btn-secondary" id="reports-back-client">رجوع لملف العميل</button>
+        </div>
+        <div class="clx-reports-grid">
+          ${REPORT_CATEGORIES.map((cat) => {
+            const s = summary[cat.key] || { count: 0 };
+            const count = Number(s.count || 0);
+            const hasAny = count > 0;
+            return `
+              <div class="clx-report-card" data-cat="${cat.key}">
+                <div class="clx-report-card-head">
+                  <div class="clx-report-ico">${cat.icon}</div>
+                  <div>
+                    <div style="font-weight:800;font-size:15px;">${escapeHtml(cat.label)}</div>
+                    <span class="clx-badge ${hasAny ? cat.badge : 'clx-badge-amber'}">${hasAny ? `${count} تقرير مسجّل` : 'لا توجد تقارير بعد'}</span>
+                  </div>
+                </div>
+                <div style="font-size:12px;color:var(--clx-ink-muted);line-height:1.6;">${escapeHtml(cat.desc)}</div>
+                ${hasAny ? `
+                  <div class="clx-report-meta-box">
+                    <div class="clx-report-meta-row">
+                      <span>المسجّل:</span>
+                      <strong dir="ltr">${escapeHtml(s.latest_created_by || '—')}</strong>
+                    </div>
+                    <div class="clx-report-meta-row">
+                      <span>تاريخ الإضافة:</span>
+                      <strong dir="ltr">${escapeHtml(s.latest_created_at || '—')}</strong>
+                    </div>
+                    ${s.latest_title || s.latest_preview ? `<div class="clx-report-meta-preview">${escapeHtml(s.latest_title || s.latest_preview)}</div>` : ''}
+                  </div>
+                ` : '<div class="clx-report-meta-empty">اضغط هنا لكتابة وحفظ أول تقرير</div>'}
+              </div>`;
+          }).join('')}
+        </div>
+      </div>`;
+
+    document.getElementById('reports-back-client').onclick = () => openClientWorkspace(client.id);
+    document.querySelectorAll('.clx-report-card').forEach((card) => {
+      card.onclick = () => {
+        const def = REPORT_CATEGORIES.find((c) => c.key === card.getAttribute('data-cat'));
+        if (def) void openReportCategoryPage(client, def);
+      };
+    });
+  }
+
+  async function openReportCategoryPage(client, def, editingReport = null) {
+    const r = await callBackend('list_client_reports', { client_id: client.id, category: def.key });
+    const reports = (r && r.reports) || [];
+    const canEdit = perm('can_edit');
+    const canDelete = perm('can_delete');
+    const main = document.getElementById('workspace-main');
+    const isEdit = Boolean(editingReport);
+
+    main.innerHTML = `
+      <div class="clx-panel">
+        <div class="clx-toolbar">
+          <div>
+            <h2 style="margin:0;">${escapeHtml(client.client_name)} › تقارير › ${escapeHtml(def.label)}</h2>
+            <div style="font-size:12px;color:var(--clx-ink-muted);margin-top:4px;">${escapeHtml(def.desc)}</div>
+          </div>
+          <div class="clx-toolbar-group">
+            <button type="button" class="clx-btn clx-btn-secondary" id="cat-back-reports">رجوع لأقسام التقارير</button>
+            <button type="button" class="clx-btn clx-btn-secondary" id="cat-back-client">رجوع لملف العميل</button>
+          </div>
+        </div>
+
+        <div class="clx-report-editor">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <h3 style="margin:0;">${isEdit ? 'تعديل التقرير' : 'تسجيل تقرير جديد — اكتب ما حدث'}</h3>
+            <span class="clx-badge clx-badge-cyan">المستخدم المسجّل: <strong dir="ltr">${escapeHtml(state.user?.username || '')}</strong></span>
+          </div>
+          <div class="clx-field">
+            <label for="cr-title">عنوان / موضوع مختصر (اختياري)</label>
+            <input id="cr-title" class="clx-input" placeholder="مثال: حضور جلسة فحص / تجديد السجل / معاينة الحصر..." value="${escapeHtml(editingReport?.report_title || '')}" />
+          </div>
+          <div class="clx-field">
+            <label for="cr-body">تفاصيل ما حدث</label>
+            <textarea id="cr-body" class="clx-textarea" rows="6" placeholder="اكتب هنا كل التفاصيل والخطوات التي تمت وما تم الاتفاق عليه...">${escapeHtml(editingReport?.report_body || '')}</textarea>
+          </div>
+          <div id="cr-err" class="clx-error-banner hidden"></div>
+          <div style="display:flex;align-items:center;justify-content:flex-end;gap:10px;">
+            ${isEdit ? '<button type="button" class="clx-btn clx-btn-secondary" id="cr-cancel-edit">إلغاء التعديل</button>' : ''}
+            <button type="button" class="clx-btn clx-btn-primary" id="cr-save-btn">${isEdit ? 'حفظ التعديلات' : 'حفظ التقرير'}</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="clx-panel">
+        <div class="clx-toolbar">
+          <h3 style="margin:0;">التقارير المحفوظة (${reports.length})</h3>
+        </div>
+        ${reports.length === 0
+          ? '<div style="padding:18px;text-align:center;color:var(--clx-ink-muted);">لا توجد تقارير مسجّلة في هذا القسم حتى الآن.</div>'
+          : `<div class="clx-report-entries">
+              ${reports.map((rep) => {
+                const mayEditThis = canEdit || (state.user && rep.created_by === state.user.username);
+                return `
+                  <div class="clx-report-entry">
+                    <div class="clx-report-entry-head">
+                      <div>
+                        <strong style="font-size:14px;">${escapeHtml(rep.report_title || def.label)}</strong>
+                        <div class="clx-report-entry-meta">
+                          <span>بواسطة: <strong dir="ltr">${escapeHtml(rep.created_by || '—')}</strong></span>
+                          <span>·</span>
+                          <span>تاريخ الإضافة: <strong dir="ltr">${escapeHtml(rep.created_at || '—')}</strong></span>
+                          ${rep.updated_at ? `<span>· تعديل (<span dir="ltr">${escapeHtml(rep.updated_by)}</span> في <span dir="ltr">${escapeHtml(rep.updated_at)}</span>)</span>` : ''}
+                        </div>
+                      </div>
+                      <div class="clx-toolbar-group">
+                        ${mayEditThis ? `<button type="button" class="clx-btn clx-btn-secondary cr-edit-btn" data-id="${rep.id}" style="padding:5px 11px;font-size:12px;">تعديل</button>` : ''}
+                        ${canDelete ? `<button type="button" class="clx-btn clx-btn-danger cr-del-btn" data-id="${rep.id}" style="padding:5px 11px;font-size:12px;">حذف</button>` : ''}
+                      </div>
+                    </div>
+                    <div class="clx-report-entry-body">${escapeHtml(rep.report_body || '')}</div>
+                  </div>`;
+              }).join('')}
+            </div>`}
+      </div>`;
+
+    document.getElementById('cat-back-reports').onclick = () => openClientReportsView(client);
+    document.getElementById('cat-back-client').onclick = () => openClientWorkspace(client.id);
+
+    const cancelEditBtn = document.getElementById('cr-cancel-edit');
+    if (cancelEditBtn) {
+      cancelEditBtn.onclick = () => openReportCategoryPage(client, def, null);
+    }
+
+    document.getElementById('cr-save-btn').onclick = async () => {
+      const errBox = document.getElementById('cr-err');
+      errBox.classList.add('hidden');
+      const title = document.getElementById('cr-title').value.trim();
+      const body = document.getElementById('cr-body').value.trim();
+      if (!body) {
+        errBox.textContent = 'اكتب تفاصيل ما حدث في التقرير قبل الحفظ.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      const res = isEdit
+        ? await callBackend('update_client_report', { report_id: editingReport.id, report_title: title, report_body: body })
+        : await callBackend('add_client_report', { client_id: client.id, category: def.key, report_title: title, report_body: body });
+
+      if (res && res.ok) {
+        showToast(isEdit ? 'تم حفظ تعديلات التقرير.' : 'تم حفظ التقرير بنجاح.');
+        void openReportCategoryPage(client, def, null);
+      } else {
+        errBox.textContent = (res && res.error) || 'تعذر حفظ التقرير.';
+        errBox.classList.remove('hidden');
+      }
+    };
+
+    document.querySelectorAll('.cr-edit-btn').forEach((btn) => {
+      btn.onclick = () => {
+        const rid = Number(btn.getAttribute('data-id'));
+        const target = reports.find((x) => Number(x.id) === rid);
+        if (target) void openReportCategoryPage(client, def, target);
+      };
+    });
+
+    document.querySelectorAll('.cr-del-btn').forEach((btn) => {
+      btn.onclick = () => {
+        const rid = Number(btn.getAttribute('data-id'));
+        askConfirm('حذف التقرير', 'هل تريد حذف هذا التقرير نهائيًا؟', 'حذف التقرير', async () => {
+          const res = await callBackend('delete_client_report', { report_id: rid });
+          if (res && res.ok) {
+            showToast('تم حذف التقرير.');
+            void openReportCategoryPage(client, def, null);
+          } else {
+            showToast((res && res.error) || 'تعذر حذف التقرير.');
+          }
+        });
       };
     });
   }

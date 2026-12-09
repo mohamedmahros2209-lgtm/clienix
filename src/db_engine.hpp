@@ -75,6 +75,7 @@ public:
   // Sync & Auth
   int64_t get_sync_version();
   bool is_admin_user(const std::string& actor_username);
+  bool has_user_permission(const std::string& actor_username, const std::string& perm_col);
   JsonValue verify_user(const std::string& username, const std::string& password);
   JsonValue check_user_status(const std::string& username);
   void update_user_presence(const std::string& username, bool online);
@@ -91,6 +92,8 @@ public:
   // Multi-file numbers
   JsonValue add_client_file(int64_t client_id, const JsonValue& payload, const std::string& actor_username);
   JsonValue toggle_client_file_hidden(int64_t file_id, bool hidden, const std::string& actor_username);
+  JsonValue promote_client_file(int64_t client_id, int64_t file_id, const std::string& actor_username);
+  JsonValue delete_client_file(int64_t client_id, int64_t file_id, const std::string& actor_username);
 
   // Custom fields
   JsonValue list_custom_fields();
@@ -121,9 +124,13 @@ public:
   JsonValue purge_document_forever(int64_t doc_id, const std::string& actor_username);
   JsonValue empty_trash(const std::string& actor_username);
 
-  // Portals & Reminders
+  // Portals & Reminders & Client Reports
   JsonValue list_client_portals(int64_t client_id);
   JsonValue save_client_portal(int64_t client_id, const JsonValue& payload, const std::string& actor_username);
+  JsonValue list_client_reports(int64_t client_id, const std::string& category = "");
+  JsonValue add_client_report(int64_t client_id, const JsonValue& payload, const std::string& actor_username);
+  JsonValue update_client_report(int64_t report_id, const JsonValue& payload, const std::string& actor_username);
+  JsonValue delete_client_report(int64_t report_id, const std::string& actor_username);
   JsonValue list_reminders(int64_t client_id);
   JsonValue list_upcoming_reminders(const std::string& actor_username = "");
   JsonValue add_reminder(int64_t client_id, const std::string& title, const std::string& due_date, const std::string& actor_username);

@@ -866,7 +866,7 @@ inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<Import
     "<sheetData>";
 
   const std::vector<std::string> headers = {
-    "اسم العميل", "رقم الملف", "الفرعي", "رقم التسجيل", "رقم السجل", "الرقم القومي",
+    "اسم العميل", "رقم الفصل (الملف)", "الرقم الفرعي", "رقم التسجيل", "رقم السجل", "الرقم القومي",
     "العنوان", "النشاط", "رقم التليفون", "المسؤول", "ملاحظات",
     "اسم مستخدم الضرائب العامة", "كلمة سر الضرائب العامة", "بريد الضرائب العامة", "كلمة سر بريد الضرائب العامة",
     "اسم مستخدم الساب", "كلمة سر الساب", "بريد الساب", "كلمة سر بريد الساب",
@@ -947,18 +947,18 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
 
   const std::string styles = build_clients_workbook_styles_xml();
 
-  // 8 core client columns + 12 electronic portal columns (General Tax, SAB, E-Invoice)
+  // 9 core client columns + 12 electronic portal columns (General Tax, SAB, E-Invoice)
   const std::vector<std::string> headers = {
-    "اسم العميل", "رقم الملف", "رقم التسجيل", "رقم السجل", "الرقم القومي", "العنوان", "النشاط", "رقم التليفون",
+    "اسم العميل", "رقم الفصل (الملف)", "الرقم الفرعي", "رقم التسجيل", "رقم السجل", "الرقم القومي", "العنوان", "النشاط", "رقم التليفون",
     "اسم مستخدم الضرائب العامة", "كلمة سر الضرائب العامة", "بريد الضرائب العامة", "كلمة سر بريد الضرائب العامة",
     "اسم مستخدم الساب", "كلمة سر الساب", "بريد الساب", "كلمة سر بريد الساب",
     "اسم مستخدم الفاتورة الإلكترونية", "كلمة سر الفاتورة الإلكترونية", "بريد الفاتورة الإلكترونية", "كلمة سر بريد الفاتورة الإلكترونية"
   };
 
   auto header_style_for = [](int c) -> const char* {
-    if (c < 8) return "1";
-    if (c < 12) return "3";
-    if (c < 16) return "4";
+    if (c < 9) return "1";
+    if (c < 13) return "3";
+    if (c < 17) return "4";
     return "5";
   };
 
@@ -968,14 +968,15 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
     "<sheetViews><sheetView rightToLeft=\"1\" workbookViewId=\"0\"/></sheetViews>"
     "<cols>"
     "<col min=\"1\" max=\"1\" width=\"28\" customWidth=\"1\"/>"
-    "<col min=\"2\" max=\"2\" width=\"16\" customWidth=\"1\"/>"
-    "<col min=\"3\" max=\"3\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"2\" max=\"2\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"3\" max=\"3\" width=\"14\" customWidth=\"1\"/>"
     "<col min=\"4\" max=\"4\" width=\"18\" customWidth=\"1\"/>"
-    "<col min=\"5\" max=\"5\" width=\"20\" customWidth=\"1\"/>"
-    "<col min=\"6\" max=\"6\" width=\"28\" customWidth=\"1\"/>"
-    "<col min=\"7\" max=\"7\" width=\"22\" customWidth=\"1\"/>"
-    "<col min=\"8\" max=\"8\" width=\"18\" customWidth=\"1\"/>"
-    "<col min=\"9\" max=\"20\" width=\"26\" customWidth=\"1\"/>"
+    "<col min=\"5\" max=\"5\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"6\" max=\"6\" width=\"20\" customWidth=\"1\"/>"
+    "<col min=\"7\" max=\"7\" width=\"28\" customWidth=\"1\"/>"
+    "<col min=\"8\" max=\"8\" width=\"22\" customWidth=\"1\"/>"
+    "<col min=\"9\" max=\"9\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"10\" max=\"21\" width=\"26\" customWidth=\"1\"/>"
     "</cols>"
     "<sheetData>"
     "<row r=\"1\" ht=\"26\" customHeight=\"1\">";
@@ -1079,8 +1080,8 @@ inline ClientSheetColumnMap detect_client_sheet_columns(const std::vector<std::s
     }
 
     if (det.name < 0 && match_any(h, {"اسم العميل", "العميل", "client_name", "name"})) { det.name = i; ++matched; }
-    else if (det.file_sub < 0 && match_any(h, {"الفرعي", "فرعي", "file_sub", "sub"})) { det.file_sub = i; ++matched; }
-    else if (det.file < 0 && match_any(h, {"رقم الملف", "الملف", "file_number", "file"})) { det.file = i; ++matched; }
+    else if (det.file_sub < 0 && match_any(h, {"الرقم الفرعي", "رقم فرعي", "الفرعي", "فرعي", "file_sub", "sub"})) { det.file_sub = i; ++matched; }
+    else if (det.file < 0 && match_any(h, {"رقم الفصل", "فصل", "رقم الملف", "الملف", "file_number", "file"})) { det.file = i; ++matched; }
     else if (det.tax < 0 && match_any(h, {"رقم التسجيل", "التسجيل الضريبي", "الضريبي", "tax"})) { det.tax = i; ++matched; }
     else if (det.comm < 0 && match_any(h, {"رقم السجل", "السجل التجاري", "السجل", "commercial"})) { det.comm = i; ++matched; }
     else if (det.national_id < 0 && match_any(h, {"الرقم القومي", "الرقم القومى", "رقم قومي", "رقم قومى", "قومي", "قومى", "national_id", "national id"})) { det.national_id = i; ++matched; }
