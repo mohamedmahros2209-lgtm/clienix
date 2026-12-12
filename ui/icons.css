@@ -45,15 +45,9 @@
 .clx-hex-logo::after {
   content: "";
   position: absolute;
-  inset: -40%;
-  background: linear-gradient(115deg, transparent 35%, rgba(125, 211, 252, 0.35) 50%, transparent 65%);
-  transform: translateX(-120%);
-  animation: clxSheen 4.5s infinite;
-}
-
-@keyframes clxSheen {
-  0%, 60% { transform: translateX(-120%); }
-  100% { transform: translateX(120%); }
+  inset: 0;
+  background: linear-gradient(135deg, rgba(125, 211, 252, 0.14) 0%, transparent 55%);
+  pointer-events: none;
 }
 
 .clx-hex-mark {

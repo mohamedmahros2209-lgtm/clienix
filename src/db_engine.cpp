@@ -323,7 +323,15 @@ struct DbEngine::Impl {
       return nullptr;
     }
     sqlite3_busy_timeout(sqlite_conn, 5000);
-    sqlite3_exec(sqlite_conn, "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;", nullptr, nullptr, nullptr);
+    sqlite3_exec(
+      sqlite_conn,
+      "PRAGMA foreign_keys = ON;"
+      "PRAGMA journal_mode = WAL;"
+      "PRAGMA synchronous = NORMAL;"
+      "PRAGMA temp_store = MEMORY;"
+      "PRAGMA cache_size = -16384;"
+      "PRAGMA mmap_size = 67108864;",
+      nullptr, nullptr, nullptr);
     return sqlite_conn;
   }
 #endif
@@ -798,15 +806,32 @@ bool DbEngine::init_runtime(const std::string& app_dir, std::string& err_out) {
 }
 
 void DbEngine::bump_sync() {
+  if (bulk_batch_) return;
   exec_sql("UPDATE sync_meta SET version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1");
 }
 
 void DbEngine::log_action(const std::string& username, const std::string& action, const std::string& details) {
+  if (bulk_batch_) return;
   exec_sql("INSERT INTO audit_log (ts, username, action, details) VALUES (?, ?, ?, ?)",
            {DbParam::from_text(now_iso()),
             DbParam::from_text(username.empty() ? "system" : username),
             DbParam::from_text(action),
             DbParam::from_text(details)});
+}
+
+bool DbEngine::begin_tx() {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  return exec_sql(is_pg() ? "BEGIN" : "BEGIN IMMEDIATE");
+}
+
+void DbEngine::commit_tx() {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  exec_sql("COMMIT");
+}
+
+void DbEngine::rollback_tx() {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  exec_sql("ROLLBACK");
 }
 
 int64_t DbEngine::get_sync_version() {
@@ -1206,9 +1231,7 @@ JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_us
 
   std::string sql =
     "SELECT c.id, c.client_name, c.file_number, c.file_sub, c.tax_number, c.commercial_register, COALESCE(c.national_id, '') AS national_id, "
-    "c.activity, c.phone, c.contact_person, c.address, c.notes, c.archived, c.is_vat, c.is_withholding, c.display_order, "
-    "(SELECT COUNT(*) FROM documents d WHERE d.client_id = c.id AND COALESCE(d.is_deleted, 0) = 0) AS docs_count, "
-    "(SELECT COUNT(*) FROM reminders r WHERE r.client_id = c.id AND r.done = 0) AS open_reminders "
+    "c.activity, c.phone, c.contact_person, c.address, c.notes, c.archived, c.is_vat, c.is_withholding, c.display_order "
     "FROM clients c WHERE c.archived = ? ";
   if (restricted) {
     sql += "AND c.id IN (SELECT client_id FROM user_clients WHERE user_id = ?) ";
@@ -1219,27 +1242,51 @@ JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_us
   if (restricted) params.push_back(DbParam::from_int(uid));
 
   auto rows = query_rows(sql, params);
+  auto doc_cnt_rows = query_rows("SELECT client_id, COUNT(*) AS cnt FROM documents WHERE COALESCE(is_deleted, 0) = 0 GROUP BY client_id");
+  auto rem_cnt_rows = query_rows("SELECT client_id, COUNT(*) AS cnt FROM reminders WHERE done = 0 GROUP BY client_id");
   auto custom_vals = query_rows("SELECT client_id, field_key, field_value FROM client_custom_values");
   auto all_files = query_rows("SELECT id, client_id, file_number, file_sub, label, is_hidden, is_primary FROM client_files ORDER BY is_primary DESC, sort_order ASC, id ASC");
 
+  std::unordered_map<int64_t, int64_t> doc_counts;
+  doc_counts.reserve(doc_cnt_rows.size());
+  for (const auto& dc : doc_cnt_rows) {
+    doc_counts[dc.at("client_id").as_int(0)] = dc.at("cnt").as_int(0);
+  }
+
+  std::unordered_map<int64_t, int64_t> rem_counts;
+  rem_counts.reserve(rem_cnt_rows.size());
+  for (const auto& rc : rem_cnt_rows) {
+    rem_counts[rc.at("client_id").as_int(0)] = rc.at("cnt").as_int(0);
+  }
+
+  std::unordered_map<int64_t, JsonValue> cf_by_client;
+  cf_by_client.reserve(rows.size());
+  for (const auto& cv : custom_vals) {
+    int64_t cid = cv.at("client_id").as_int(0);
+    auto it = cf_by_client.find(cid);
+    if (it == cf_by_client.end()) it = cf_by_client.emplace(cid, JsonValue::object()).first;
+    it->second[cv.at("field_key").as_string()] = cv.at("field_value");
+  }
+
+  std::unordered_map<int64_t, JsonValue> files_by_client;
+  files_by_client.reserve(rows.size());
+  for (const auto& f : all_files) {
+    int64_t cid = f.at("client_id").as_int(0);
+    auto it = files_by_client.find(cid);
+    if (it == files_by_client.end()) it = files_by_client.emplace(cid, JsonValue::array()).first;
+    it->second.as_array_mut().push_back(JsonValue(f));
+  }
+
   JsonValue list = JsonValue::array();
+  list.as_array_mut().reserve(rows.size());
   for (auto& r : rows) {
     int64_t cid = r["id"].as_int(0);
-    JsonValue cf = JsonValue::object();
-    for (const auto& cv : custom_vals) {
-      if (cv.at("client_id").as_int(0) == cid) {
-        cf[cv.at("field_key").as_string()] = cv.at("field_value");
-      }
-    }
-    r["custom_fields"] = cf;
-
-    JsonValue files_arr = JsonValue::array();
-    for (const auto& f : all_files) {
-      if (f.at("client_id").as_int(0) == cid) {
-        files_arr.as_array_mut().push_back(JsonValue(f));
-      }
-    }
-    r["files"] = files_arr;
+    r["docs_count"] = doc_counts.count(cid) ? doc_counts[cid] : static_cast<int64_t>(0);
+    r["open_reminders"] = rem_counts.count(cid) ? rem_counts[cid] : static_cast<int64_t>(0);
+    auto cf_it = cf_by_client.find(cid);
+    r["custom_fields"] = (cf_it != cf_by_client.end()) ? std::move(cf_it->second) : JsonValue::object();
+    auto fl_it = files_by_client.find(cid);
+    r["files"] = (fl_it != files_by_client.end()) ? std::move(fl_it->second) : JsonValue::array();
     list.as_array_mut().push_back(JsonValue(std::move(r)));
   }
 
@@ -1787,6 +1834,8 @@ JsonValue DbEngine::add_documents(int64_t client_id, int64_t folder_id, const st
   std::error_code ec;
   fs::create_directories(target_dir, ec);
 
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  bool in_tx = (!is_pg() && begin_tx());
   int added = 0;
   for (const auto& src_str : source_paths) {
     fs::path src = u8p(src_str);
@@ -1827,6 +1876,7 @@ JsonValue DbEngine::add_documents(int64_t client_id, int64_t folder_id, const st
       ++added;
     }
   }
+  if (in_tx) commit_tx();
 
   log_action(actor_username, "رفع مستندات", "تم رفع " + std::to_string(added) + " ملف");
   bump_sync();
@@ -3014,50 +3064,70 @@ JsonValue DbEngine::import_clients_sheet(const std::string& file_path, const std
   int merged = 0;
   int skipped = 0;
   JsonValue errs = JsonValue::array();
-  for (size_t i = start_idx; i < raw_rows.size(); ++i) {
-    auto mapped = xlsx_compat::map_client_row(raw_rows[i], col_map);
-    if (mapped.client_name.empty() && mapped.file_number.empty()) continue;
 
-    JsonValue payload = JsonValue::object();
-    payload["client_name"] = mapped.client_name;
-    payload["file_number"] = mapped.file_number;
-    payload["file_sub"] = mapped.file_sub;
-    payload["tax_number"] = mapped.tax_number;
-    payload["commercial_register"] = mapped.commercial_register;
-    payload["national_id"] = mapped.national_id;
-    payload["address"] = mapped.address;
-    payload["activity"] = mapped.activity;
-    payload["phone"] = mapped.phone;
-    payload["contact_person"] = mapped.contact_person;
-    payload["notes"] = mapped.notes;
-
-    JsonValue r = add_client(payload, actor_username);
-    if (r.get("ok").as_bool(false)) {
-      int64_t new_cid = r.get("client_id").as_int(0);
-      if (new_cid > 0) {
-        auto save_portal_if_present = [&](const char* key, const xlsx_compat::PortalSheetData& pd) {
-          if (!pd.has_any()) return;
-          JsonValue pp = JsonValue::object();
-          pp["portal_key"] = key;
-          pp["portal_user"] = pd.portal_user;
-          pp["portal_password"] = pd.portal_password;
-          pp["gmail_email"] = pd.gmail_email;
-          pp["gmail_password"] = pd.gmail_password;
-          pp["notes"] = "";
-          save_client_portal(new_cid, pp, actor_username);
-        };
-        save_portal_if_present("tax", mapped.tax_portal);
-        save_portal_if_present("sab", mapped.sab_portal);
-        save_portal_if_present("einvoice", mapped.einvoice_portal);
+  {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    struct BatchReset {
+      DbEngine* eng;
+      bool in_tx;
+      ~BatchReset() {
+        eng->bulk_batch_ = false;
+        if (in_tx) eng->commit_tx();
       }
-      if (r.get("merged_as_subfile").as_bool(false)) ++merged;
-      else ++added;
-    } else {
-      ++skipped;
-      if (errs.as_array().size() < 5) {
-        errs.as_array_mut().push_back(JsonValue("صف " + std::to_string(i + 1) + ": " + r.get("error").as_string()));
+    };
+    bulk_batch_ = true;
+    BatchReset guard{this, (!is_pg() && begin_tx())};
+
+    for (size_t i = start_idx; i < raw_rows.size(); ++i) {
+      auto mapped = xlsx_compat::map_client_row(raw_rows[i], col_map);
+      if (mapped.client_name.empty() && mapped.file_number.empty()) continue;
+
+      JsonValue payload = JsonValue::object();
+      payload["client_name"] = mapped.client_name;
+      payload["file_number"] = mapped.file_number;
+      payload["file_sub"] = mapped.file_sub;
+      payload["tax_number"] = mapped.tax_number;
+      payload["commercial_register"] = mapped.commercial_register;
+      payload["national_id"] = mapped.national_id;
+      payload["address"] = mapped.address;
+      payload["activity"] = mapped.activity;
+      payload["phone"] = mapped.phone;
+      payload["contact_person"] = mapped.contact_person;
+      payload["notes"] = mapped.notes;
+
+      JsonValue r = add_client(payload, actor_username);
+      if (r.get("ok").as_bool(false)) {
+        int64_t new_cid = r.get("client_id").as_int(0);
+        if (new_cid > 0) {
+          auto save_portal_if_present = [&](const char* key, const xlsx_compat::PortalSheetData& pd) {
+            if (!pd.has_any()) return;
+            JsonValue pp = JsonValue::object();
+            pp["portal_key"] = key;
+            pp["portal_user"] = pd.portal_user;
+            pp["portal_password"] = pd.portal_password;
+            pp["gmail_email"] = pd.gmail_email;
+            pp["gmail_password"] = pd.gmail_password;
+            pp["notes"] = "";
+            save_client_portal(new_cid, pp, actor_username);
+          };
+          save_portal_if_present("tax", mapped.tax_portal);
+          save_portal_if_present("sab", mapped.sab_portal);
+          save_portal_if_present("einvoice", mapped.einvoice_portal);
+        }
+        if (r.get("merged_as_subfile").as_bool(false)) ++merged;
+        else ++added;
+      } else {
+        ++skipped;
+        if (errs.as_array().size() < 5) {
+          errs.as_array_mut().push_back(JsonValue("صف " + std::to_string(i + 1) + ": " + r.get("error").as_string()));
+        }
       }
     }
+  }
+
+  if (added > 0 || merged > 0) {
+    log_action(actor_username, "استيراد شيت عملاء", "إضافة " + std::to_string(added) + " عميل + دمج " + std::to_string(merged) + " ملف فرعي");
+    bump_sync();
   }
 
   JsonValue res = make_ok();

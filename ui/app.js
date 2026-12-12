@@ -12,12 +12,16 @@
     { key: 'contact_person', label: 'المسؤول / جهة الاتصال' },
   ];
 
+  const CLIENT_COLLATOR = new Intl.Collator('ar', { numeric: true, sensitivity: 'base' });
+  const CLIENT_PAGE_STEP = 120;
+
   const state = {
     theme: 'light',
     runtime: { version: '1.0.3', backend: 'sqlite', licensing: { enabled: false, valid: true, free_mode: true } },
     user: null,
     nav: 'clients',
     clients: [],
+    clientsVisibleLimit: CLIENT_PAGE_STEP,
     customColumns: [],
     hiddenColumns: [...DEFAULT_HIDDEN_COLUMNS],
     searchOpen: false,
@@ -27,6 +31,9 @@
     updateInfo: null,
     updatePromptDismissedForVersion: null,
   };
+
+  let workspaceRenderSeq = 0;
+  let searchDebounceTimer = 0;
 
   let rpcSeq = 0;
   const pending = new Map();
@@ -358,33 +365,49 @@
       </div>
       <div id="imp-status" style="margin-top:12px;font-size:13px;line-height:1.7;"></div>
     `, () => {
-      document.getElementById('imp-pick-sheet-btn').onclick = async () => {
+      const pickBtn = document.getElementById('imp-pick-sheet-btn');
+      const tplBtn = document.getElementById('imp-download-tpl-btn');
+      pickBtn.onclick = async () => {
+        if (pickBtn.disabled) return;
         const st = document.getElementById('imp-status');
-        st.textContent = 'جاري استيراد البيانات...';
+        pickBtn.disabled = true;
+        tplBtn.disabled = true;
+        st.textContent = 'جاري قراءة واستيراد البيانات... يرجى الانتظار';
         st.style.color = 'var(--clx-ink-muted)';
-        const res = await callBackend('import_clients_sheet', {});
-        if (res.cancelled) {
-          st.textContent = '';
-          return;
-        }
-        if (res.ok) {
-          const errs = (res.errors || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('');
-          const addedCnt = Number(res.added || 0);
-          const mergedCnt = Number(res.merged || 0);
-          st.style.color = 'var(--clx-emerald)';
-          st.innerHTML = `تمت إضافة <strong>${addedCnt}</strong> عميل بنجاح${mergedCnt ? `، وإضافة <strong>${mergedCnt}</strong> ملف فرعي لعملاء بنفس الرقم الضريبي` : ''}${res.skipped ? ` (تم تخطي ${res.skipped} صف)` : ''}.${errs ? `<ul style="margin:6px 0 0;color:var(--clx-rose);">${errs}</ul>` : ''}`;
-          showToast(mergedCnt ? `تم استيراد ${addedCnt} عميل ودمج ${mergedCnt} ملف فرعي.` : `تم استيراد ${addedCnt} عميل.`);
-          if (state.nav === 'clients' || state.nav === 'archive') void renderWorkspace();
-        } else {
-          st.style.color = 'var(--clx-rose)';
-          st.textContent = res.error || 'تعذر قراءة أو استيراد الشيت.';
+        try {
+          const res = await callBackend('import_clients_sheet', {});
+          if (res.cancelled) {
+            st.textContent = '';
+            return;
+          }
+          if (res.ok) {
+            const errs = (res.errors || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('');
+            const addedCnt = Number(res.added || 0);
+            const mergedCnt = Number(res.merged || 0);
+            st.style.color = 'var(--clx-emerald)';
+            st.innerHTML = `تمت إضافة <strong>${addedCnt}</strong> عميل بنجاح${mergedCnt ? `، وإضافة <strong>${mergedCnt}</strong> ملف فرعي لعملاء بنفس الرقم الضريبي` : ''}${res.skipped ? ` (تم تخطي ${res.skipped} صف)` : ''}.${errs ? `<ul style="margin:6px 0 0;color:var(--clx-rose);">${errs}</ul>` : ''}`;
+            showToast(mergedCnt ? `تم استيراد ${addedCnt} عميل ودمج ${mergedCnt} ملف فرعي.` : `تم استيراد ${addedCnt} عميل.`);
+            if (state.nav === 'clients' || state.nav === 'archive') void renderWorkspace();
+          } else {
+            st.style.color = 'var(--clx-rose)';
+            st.textContent = res.error || 'تعذر قراءة أو استيراد الشيت.';
+          }
+        } finally {
+          pickBtn.disabled = false;
+          tplBtn.disabled = false;
         }
       };
 
-      document.getElementById('imp-download-tpl-btn').onclick = async () => {
-        const res = await callBackend('download_clients_template', {});
-        if (!res.cancelled) {
-          showToast(res.ok ? 'تم حفظ نموذج شيت الإكسل (.xlsx) بنجاح.' : (res.error || 'تعذر حفظ النموذج.'));
+      tplBtn.onclick = async () => {
+        if (tplBtn.disabled) return;
+        tplBtn.disabled = true;
+        try {
+          const res = await callBackend('download_clients_template', {});
+          if (!res.cancelled) {
+            showToast(res.ok ? 'تم حفظ نموذج شيت الإكسل (.xlsx) بنجاح.' : (res.error || 'تعذر حفظ النموذج.'));
+          }
+        } finally {
+          tplBtn.disabled = false;
         }
       };
     });
@@ -946,7 +969,8 @@
       </div>
     `, () => {
       const resolveFolder = setupMainSubFolderSelectors('doc-up-main-folder', 'doc-up-sub-wrap', 'doc-up-sub-folder', allFolders, defaultFolderId, client.files || []);
-      document.getElementById('doc-up-pick-btn').onclick = async () => {
+      const upPickBtn = document.getElementById('doc-up-pick-btn');
+      upPickBtn.onclick = async () => {
         const err = document.getElementById('doc-up-err');
         err.classList.add('hidden');
         const docTitle = document.getElementById('doc-up-title').value.trim();
@@ -968,21 +992,31 @@
           return;
         }
         const docYear = docDate.slice(0, 4);
-        const r = await callBackend('pick_and_add_documents', {
-          client_id: client.id,
-          folder_id: fPick.folderId,
-          doc_title: docTitle,
-          doc_date: docDate,
-          doc_year: docYear,
-        });
-        if (!r.cancelled) {
-          if (r.ok) {
-            closeModal();
-            showToast(`تمت إضافة ${r.added} مستند بنجاح.`);
-            if (onDone) onDone();
-          } else {
-            err.textContent = r.error || 'تعذر رفع المستند.';
-            err.classList.remove('hidden');
+        upPickBtn.disabled = true;
+        const origLabel = upPickBtn.textContent;
+        upPickBtn.textContent = 'جاري الرفع والحفظ...';
+        try {
+          const r = await callBackend('pick_and_add_documents', {
+            client_id: client.id,
+            folder_id: fPick.folderId,
+            doc_title: docTitle,
+            doc_date: docDate,
+            doc_year: docYear,
+          });
+          if (!r.cancelled) {
+            if (r.ok) {
+              closeModal();
+              showToast(`تمت إضافة ${r.added} مستند بنجاح.`);
+              if (onDone) onDone();
+            } else {
+              err.textContent = r.error || 'تعذر رفع المستند.';
+              err.classList.remove('hidden');
+            }
+          }
+        } finally {
+          if (document.body.contains(upPickBtn)) {
+            upPickBtn.disabled = false;
+            upPickBtn.textContent = origLabel;
           }
         }
       };
@@ -1320,14 +1354,13 @@
     if (!sortState || !sortState.key) return rows;
     const { key, dir } = sortState;
     const factor = dir === 'desc' ? -1 : 1;
-    const collator = new Intl.Collator('ar', { numeric: true, sensitivity: 'base' });
     return [...rows].sort((a, b) => {
       const va = getClientSortValue(a, key);
       const vb = getClientSortValue(b, key);
       if (!va && !vb) return Number(a.id || 0) - Number(b.id || 0);
       if (!va) return 1;
       if (!vb) return -1;
-      const cmp = collator.compare(va, vb);
+      const cmp = CLIENT_COLLATOR.compare(va, vb);
       if (cmp !== 0) return cmp * factor;
       return Number(a.id || 0) - Number(b.id || 0);
     });
@@ -1365,11 +1398,15 @@
     const tbody = document.getElementById('clients-tbody');
     const subEl = document.getElementById('clients-subtotal-val');
     const totEl = document.getElementById('clients-total-val');
+    const pagerEl = document.getElementById('clients-table-pager');
     if (!tbody) return;
 
     const filtered = getFilteredClients();
     if (subEl) subEl.textContent = String(filtered.length);
     if (totEl) totEl.textContent = String(state.clients.length);
+
+    const limit = Math.max(CLIENT_PAGE_STEP, Number(state.clientsVisibleLimit || CLIENT_PAGE_STEP));
+    const visibleRows = filtered.slice(0, limit);
 
     const showFile = !isColHidden('file');
     const showTax = !isColHidden('tax_number');
@@ -1394,9 +1431,9 @@
       visibleCustom.length;
 
     const isAdmin = state.user?.role === 'admin';
-    tbody.innerHTML = filtered.length === 0
+    tbody.innerHTML = visibleRows.length === 0
       ? `<tr><td colspan="${totalColCount}" style="text-align:center;padding:24px;color:var(--clx-ink-muted);">لا توجد سجلات مطابقة.</td></tr>`
-      : filtered.map((c, i) => `
+      : visibleRows.map((c, i) => `
           <tr>
             <td>${i + 1}</td>
             <td class="clx-cell-name"><strong>${escapeHtml(c.client_name)}</strong></td>
@@ -1416,24 +1453,30 @@
           </tr>
         `).join('');
 
-    tbody.querySelectorAll('.open-client-btn').forEach((b) => {
-      b.onclick = () => openClientWorkspace(Number(b.getAttribute('data-id')));
-    });
-    tbody.querySelectorAll('.del-client-btn').forEach((b) => {
-      b.onclick = () => {
-        const cid = Number(b.getAttribute('data-id'));
-        const cname = b.getAttribute('data-name') || '';
-        askConfirm('حذف العميل نهائيًا', `سيتم حذف العميل «${cname}» وجميع مجلداته ومستنداته ومواعيده نهائيًا. هل أنت متأكد؟`, 'حذف العميل', async () => {
-          const res = await callBackend('delete_client', { client_id: cid });
-          if (res && res.ok) {
-            showToast('تم حذف العميل.');
-            void renderWorkspace();
-          } else {
-            showToast((res && res.error) || 'تعذر حذف العميل.');
-          }
-        });
-      };
-    });
+    if (pagerEl) {
+      if (filtered.length > visibleRows.length) {
+        const remaining = filtered.length - visibleRows.length;
+        const step = Math.min(CLIENT_PAGE_STEP, remaining);
+        pagerEl.classList.remove('hidden');
+        pagerEl.innerHTML = `
+          <span>عرض <strong>${visibleRows.length}</strong> من أصل <strong>${filtered.length}</strong> عميل</span>
+          <div class="clx-toolbar-group">
+            <button type="button" class="clx-btn clx-btn-secondary" id="clients-load-more-btn">تحميل ${step} إضافي</button>
+            <button type="button" class="clx-btn clx-btn-primary" id="clients-load-all-btn">عرض الكل (${filtered.length})</button>
+          </div>`;
+        document.getElementById('clients-load-more-btn').onclick = () => {
+          state.clientsVisibleLimit += CLIENT_PAGE_STEP;
+          renderClientTableBodyOnly();
+        };
+        document.getElementById('clients-load-all-btn').onclick = () => {
+          state.clientsVisibleLimit = filtered.length;
+          renderClientTableBodyOnly();
+        };
+      } else {
+        pagerEl.classList.add('hidden');
+        pagerEl.innerHTML = '';
+      }
+    }
   }
 
   function setupDraggableColumnHeaders() {
@@ -1585,6 +1628,7 @@
   }
 
   async function renderWorkspace() {
+    const renderSeq = ++workspaceRenderSeq;
     const main = document.getElementById('workspace-main');
     document.querySelectorAll('.clx-nav-btn[data-nav]').forEach((b) => {
       b.classList.toggle('active', b.getAttribute('data-nav') === state.nav);
@@ -1592,8 +1636,13 @@
 
     if (state.nav === 'clients' || state.nav === 'archive') {
       const archived = state.nav === 'archive';
+      if (!document.getElementById('clients-tbody')) {
+        main.innerHTML = '<div class="clx-panel clx-loading-state">جاري تحميل بيانات العملاء...</div>';
+      }
       const r = await callBackend('list_clients', { archived });
+      if (renderSeq !== workspaceRenderSeq) return;
       state.clients = r.clients || [];
+      state.clientsVisibleLimit = CLIENT_PAGE_STEP;
       if (Array.isArray(r.custom_columns)) state.customColumns = r.custom_columns;
 
       const showFile = !isColHidden('file');
@@ -1682,7 +1731,31 @@
               <tbody id="clients-tbody"></tbody>
             </table>
           </div>
+          <div id="clients-table-pager" class="clx-table-pager hidden"></div>
         </div>`;
+
+      const tbody = document.getElementById('clients-tbody');
+      tbody.onclick = (e) => {
+        const openBtn = e.target.closest('.open-client-btn');
+        if (openBtn) {
+          void openClientWorkspace(Number(openBtn.getAttribute('data-id')));
+          return;
+        }
+        const delBtn = e.target.closest('.del-client-btn');
+        if (delBtn) {
+          const cid = Number(delBtn.getAttribute('data-id'));
+          const cname = delBtn.getAttribute('data-name') || '';
+          askConfirm('حذف العميل نهائيًا', `سيتم حذف العميل «${cname}» وجميع مجلداته ومستنداته ومواعيده نهائيًا. هل أنت متأكد؟`, 'حذف العميل', async () => {
+            const res = await callBackend('delete_client', { client_id: cid });
+            if (res && res.ok) {
+              showToast('تم حذف العميل.');
+              void renderWorkspace();
+            } else {
+              showToast((res && res.error) || 'تعذر حذف العميل.');
+            }
+          });
+        }
+      };
 
       renderClientTableBodyOnly();
       setupDraggableColumnHeaders();
@@ -1700,7 +1773,11 @@
         if (!inp) return;
         inp.oninput = (e) => {
           state.searchFilters[key] = e.target.value;
-          renderClientTableBodyOnly();
+          state.clientsVisibleLimit = CLIENT_PAGE_STEP;
+          window.clearTimeout(searchDebounceTimer);
+          searchDebounceTimer = window.setTimeout(() => {
+            renderClientTableBodyOnly();
+          }, 90);
         };
       };
       bindSearchField('cs-name', 'name');
@@ -1709,7 +1786,9 @@
       bindSearchField('cs-file-main', 'fileMain');
 
       document.getElementById('cs-clear-btn').onclick = () => {
+        window.clearTimeout(searchDebounceTimer);
         state.searchFilters = { name: '', tax: '', activity: '', fileMain: '' };
+        state.clientsVisibleLimit = CLIENT_PAGE_STEP;
         ['cs-name', 'cs-tax', 'cs-activity', 'cs-file-main'].forEach((id) => {
           const el = document.getElementById(id);
           if (el) el.value = '';
@@ -2161,13 +2240,21 @@
   }
 
   async function openClientWorkspace(clientId) {
-    const det = await callBackend('get_client_details', { client_id: clientId });
-    if (!det.ok) return;
+    const renderSeq = ++workspaceRenderSeq;
+    const main = document.getElementById('workspace-main');
+    main.innerHTML = '<div class="clx-panel clx-loading-state">جاري فتح ملف العميل...</div>';
+    const [det, fl] = await Promise.all([
+      callBackend('get_client_details', { client_id: clientId }),
+      callBackend('list_folders', { client_id: clientId }),
+    ]);
+    if (renderSeq !== workspaceRenderSeq) return;
+    if (!det || !det.ok) {
+      void renderWorkspace();
+      return;
+    }
     const client = det.client;
-    const fl = await callBackend('list_folders', { client_id: clientId });
     const folders = fl.folders || [];
     const roots = folders.filter((f) => !f.parent_id);
-    const main = document.getElementById('workspace-main');
     const canDelete = perm('can_delete');
     const canEdit = perm('can_edit');
     const canAdd = perm('can_add');
@@ -2887,34 +2974,43 @@
   document.getElementById('login-form').onsubmit = async (e) => {
     e.preventDefault();
     const errBox = document.getElementById('login-error');
+    const submitBtn = document.getElementById('login-submit-btn');
     errBox.classList.add('hidden');
-    const res = await callBackend('login', {
-      username: document.getElementById('login-username').value.trim(),
-      password: document.getElementById('login-password').value,
-      remember: document.getElementById('login-remember').checked,
-    });
-    if (res.license_required) {
-      openLicenseModal(state.runtime.licensing);
-      return;
+    if (submitBtn.disabled) return;
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'جاري التحقق والدخول...';
+    try {
+      const res = await callBackend('login', {
+        username: document.getElementById('login-username').value.trim(),
+        password: document.getElementById('login-password').value,
+        remember: document.getElementById('login-remember').checked,
+      });
+      if (res.license_required) {
+        openLicenseModal(state.runtime.licensing);
+        return;
+      }
+      if (!res.ok) {
+        errBox.textContent = res.error || 'بيانات الدخول غير صحيحة.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      state.user = res.user;
+      state.nav = 'clients';
+      const isAdmin = state.user.role === 'admin';
+      document.getElementById('nav-trash-btn').classList.toggle('hidden', !isAdmin);
+      document.getElementById('nav-users-btn').classList.toggle('hidden', !isAdmin);
+      document.getElementById('nav-audit-btn').classList.toggle('hidden', !isAdmin);
+      const roleFallback = state.user.role === 'admin' ? 'المدير العام' : (state.user.role === 'manager' ? 'مدير' : 'مستخدم');
+      document.getElementById('active-user-pill').textContent = `${state.user.username} · ${state.user.role_label || roleFallback}`;
+      document.getElementById('login-view').classList.add('hidden');
+      document.getElementById('app-shell').classList.remove('hidden');
+      await renderWorkspace();
+      const upd = res.update_info || state.updateInfo;
+      if (upd) handleIncomingUpdateInfo(upd, true);
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'تسجيل الدخول';
     }
-    if (!res.ok) {
-      errBox.textContent = res.error || 'بيانات الدخول غير صحيحة.';
-      errBox.classList.remove('hidden');
-      return;
-    }
-    state.user = res.user;
-    state.nav = 'clients';
-    const isAdmin = state.user.role === 'admin';
-    document.getElementById('nav-trash-btn').classList.toggle('hidden', !isAdmin);
-    document.getElementById('nav-users-btn').classList.toggle('hidden', !isAdmin);
-    document.getElementById('nav-audit-btn').classList.toggle('hidden', !isAdmin);
-    const roleFallback = state.user.role === 'admin' ? 'المدير العام' : (state.user.role === 'manager' ? 'مدير' : 'مستخدم');
-    document.getElementById('active-user-pill').textContent = `${state.user.username} · ${state.user.role_label || roleFallback}`;
-    document.getElementById('login-view').classList.add('hidden');
-    document.getElementById('app-shell').classList.remove('hidden');
-    await renderWorkspace();
-    const upd = res.update_info || state.updateInfo;
-    if (upd) handleIncomingUpdateInfo(upd, true);
   };
 
   document.getElementById('logout-btn').onclick = async () => {
@@ -2942,6 +3038,8 @@
     }
     applyTheme(res.ui_prefs?.theme || 'light', false);
     document.getElementById('login-version').textContent = state.runtime.version;
+    const showcaseVer = document.getElementById('login-version-showcase');
+    if (showcaseVer) showcaseVer.textContent = state.runtime.version;
     document.getElementById('header-version').textContent = `v${state.runtime.version}`;
     document.getElementById('login-backend-badge').textContent =
       state.runtime.backend === 'postgres' ? 'PostgreSQL متصل' : 'SQLite محلي';

@@ -171,6 +171,7 @@ private:
   std::string backend_ = "sqlite";
   PgConfig pg_cfg_;
   AutoBackupConfig auto_backup_cfg_;
+  bool bulk_batch_ = false;
 
   bool is_pg() const { return backend_ == "postgres"; }
   std::string config_file_path() const;
@@ -184,6 +185,9 @@ private:
   int64_t get_or_create_folder(int64_t client_id, int64_t parent_id, int64_t file_id, const std::string& name);
   void bump_sync();
   void log_action(const std::string& username, const std::string& action, const std::string& details);
+  bool begin_tx();
+  void commit_tx();
+  void rollback_tx();
 
   bool exec_sql(const std::string& sql, const std::vector<DbParam>& params = {}, std::string* err = nullptr);
   int64_t insert_returning_id(const std::string& sql, const std::vector<DbParam>& params = {}, std::string* err = nullptr);
