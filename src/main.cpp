@@ -21,6 +21,9 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdio>
+#include <ctime>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -77,10 +80,95 @@ std::string wide_to_utf8(const std::wstring& w) {
   return out;
 }
 
+fs::path path_from_utf8(const std::string& s) {
+  return fs::path(utf8_to_wide(s));
+}
+
 std::string get_exe_dir_utf8() {
-  wchar_t buf[MAX_PATH]{};
-  GetModuleFileNameW(nullptr, buf, MAX_PATH);
+  std::wstring buf(4096, L'\0');
+  DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+  if (len == 0 || len >= buf.size()) return "";
+  buf.resize(len);
   return wide_to_utf8(fs::path(buf).parent_path().wstring());
+}
+
+fs::path get_local_clienix_dir(const fs::path& fallback_app_dir) {
+  const wchar_t* local_app = _wgetenv(L"LOCALAPPDATA");
+  if (local_app && *local_app) {
+    return fs::path(local_app) / L"CLIENIX";
+  }
+  return fallback_app_dir;
+}
+
+fs::path get_startup_log_path() {
+  const wchar_t* local_app = _wgetenv(L"LOCALAPPDATA");
+  if (local_app && *local_app) {
+    return fs::path(local_app) / L"CLIENIX" / L"startup.log";
+  }
+  return path_from_utf8(get_exe_dir_utf8()) / L"startup.log";
+}
+
+std::string format_hr_hex(HRESULT hr) {
+  char buf[32]{};
+  std::snprintf(buf, sizeof(buf), "0x%08lX", static_cast<unsigned long>(hr));
+  return std::string(buf);
+}
+
+void append_startup_log(const std::string& msg) {
+  try {
+    fs::path log_path = get_startup_log_path();
+    std::error_code ec;
+    if (log_path.has_parent_path()) fs::create_directories(log_path.parent_path(), ec);
+    std::time_t now = std::time(nullptr);
+    std::tm tm_val{};
+    localtime_s(&tm_val, &now);
+    char ts[32]{};
+    std::snprintf(ts, sizeof(ts), "%04d-%02d-%02d %02d:%02d:%02d",
+                  tm_val.tm_year + 1900, tm_val.tm_mon + 1, tm_val.tm_mday,
+                  tm_val.tm_hour, tm_val.tm_min, tm_val.tm_sec);
+    std::string line = "[" + std::string(ts) + "] " + msg + "\r\n";
+
+    DWORD create_disp = OPEN_ALWAYS;
+    if (fs::exists(log_path, ec) && fs::file_size(log_path, ec) > 262144) {
+      create_disp = CREATE_ALWAYS;
+    }
+    HANDLE hFile = CreateFileW(log_path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, create_disp, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile != INVALID_HANDLE_VALUE) {
+      DWORD written = 0;
+      WriteFile(hFile, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+      CloseHandle(hFile);
+    }
+  } catch (...) {
+  }
+}
+
+void enable_dpi_awareness_safely() {
+  HMODULE user32 = GetModuleHandleW(L"user32.dll");
+  if (user32) {
+    using SetDpiCtxFn = BOOL(WINAPI*)(HANDLE);
+    auto fn = reinterpret_cast<SetDpiCtxFn>(GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+    if (fn) {
+      // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (DPI_AWARENESS_CONTEXT)-4
+      if (fn(reinterpret_cast<HANDLE>(static_cast<INT_PTR>(-4)))) return;
+    }
+    using SetDpiAwareFn = BOOL(WINAPI*)();
+    auto fallback = reinterpret_cast<SetDpiAwareFn>(GetProcAddress(user32, "SetProcessDPIAware"));
+    if (fallback) fallback();
+  }
+}
+
+bool is_dir_writable_w(const fs::path& dir) {
+  std::error_code ec;
+  if (dir.empty()) return false;
+  fs::create_directories(dir, ec);
+  if (ec) return false;
+  fs::path probe = dir / L".clienix_wv2_probe.tmp";
+  HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  CloseHandle(h);
+  return true;
 }
 
 std::vector<std::string> win32_pick_files(HWND owner, const wchar_t* filter, bool multi) {
@@ -596,98 +684,197 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
-  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  enable_dpi_awareness_safely();
+  append_startup_log("CLIENIX startup begin (version=" + std::string(CLIENIX_APP_VERSION) + ", com=" + format_hr_hex(com_hr) + ")");
 
-  AppState state;
-  std::string app_dir = get_exe_dir_utf8();
-  std::string db_err;
-  if (!state.db.init_runtime(app_dir, db_err)) {
-    MessageBoxW(nullptr, utf8_to_wide("تعذر تهيئة قاعدة البيانات: " + db_err).c_str(), L"CLIENIX", MB_ICONERROR);
-  }
-  std::string theme = state.db.get_ui_prefs().get("theme").as_string("light");
-  state.start_bg();
+  HBRUSH bg_brush = nullptr;
+  try {
+    AppState state;
+    std::string app_dir = get_exe_dir_utf8();
+    fs::path app_dir_w = path_from_utf8(app_dir);
+    fs::path ui_dir_w = app_dir_w / L"ui";
+    std::error_code ec;
+    if (!fs::exists(ui_dir_w / L"app.html", ec)) {
+      append_startup_log("Missing UI bundle at: " + wide_to_utf8((ui_dir_w / L"app.html").wstring()));
+      MessageBoxW(
+        nullptr,
+        L"ملفات واجهة البرنامج (ui\\app.html) غير موجودة أو تالفة.\nيرجى إعادة تشغيل ملف التثبيت CLIENIX Setup.exe لإصلاح التثبيت.",
+        L"CLIENIX - خطأ في الملفات",
+        MB_ICONERROR | MB_RTLREADING | MB_RIGHT);
+      CoUninitialize();
+      return 1;
+    }
 
-  HBRUSH bg_brush = CreateSolidBrush(CLIENIX_BOOT_BG);
+    std::string db_err;
+    if (!state.db.init_runtime(app_dir, db_err)) {
+      append_startup_log("DB init failed: " + db_err);
+      MessageBoxW(
+        nullptr,
+        utf8_to_wide("تعذر تهيئة قاعدة البيانات:\n" + db_err + "\n\nملف السجل: " + wide_to_utf8(get_startup_log_path().wstring())).c_str(),
+        L"CLIENIX - خطأ في قاعدة البيانات",
+        MB_ICONERROR | MB_RTLREADING | MB_RIGHT);
+    }
 
-  WNDCLASSEXW wc{};
-  wc.cbSize = sizeof(wc);
-  wc.lpfnWndProc = WindowProc;
-  wc.hInstance = hInstance;
-  wc.lpszClassName = L"CLIENIX_MAIN_WND";
-  wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-  wc.hbrBackground = bg_brush;
-  wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_CLIENIX_ICON));
-  wc.hIconSm = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_CLIENIX_ICON));
-  RegisterClassExW(&wc);
+    LPWSTR wv2_ver = nullptr;
+    HRESULT ver_hr = GetAvailableCoreWebView2BrowserVersionString(nullptr, &wv2_ver);
+    if (FAILED(ver_hr) || !wv2_ver || !*wv2_ver) {
+      if (wv2_ver) CoTaskMemFree(wv2_ver);
+      append_startup_log("WebView2 Runtime unavailable: hr=" + format_hr_hex(ver_hr));
+      int choice = MessageBoxW(
+        nullptr,
+        L"يحتاج برنامج CLIENIX إلى مكون Microsoft Edge WebView2 Runtime للتشغيل، وهو غير مثبت على هذا الجهاز.\n\nهل تريد فتح صفحة التنزيل الرسمية من مايكروسوفت لتثبيته الآن؟",
+        L"CLIENIX - متطلب تشغيل مفقود",
+        MB_YESNO | MB_ICONWARNING | MB_RTLREADING | MB_RIGHT);
+      if (choice == IDYES) {
+        ShellExecuteW(nullptr, L"open", L"https://go.microsoft.com/fwlink/p/?LinkId=2124703", nullptr, nullptr, SW_SHOWNORMAL);
+      }
+      state.db.shutdown();
+      CoUninitialize();
+      return 1;
+    }
+    append_startup_log("WebView2 runtime detected: " + wide_to_utf8(wv2_ver));
+    CoTaskMemFree(wv2_ver);
 
-  HWND hwnd = CreateWindowExW(
-    WS_EX_APPWINDOW, L"CLIENIX_MAIN_WND",
-    L"CLIENIX — Client Management System",
-    WS_OVERLAPPEDWINDOW,
-    CW_USEDEFAULT, CW_USEDEFAULT, 1340, 840,
-    nullptr, nullptr, hInstance, nullptr);
+    std::string theme = state.db.get_ui_prefs().get("theme").as_string("light");
+    state.start_bg();
 
-  state.hwnd = hwnd;
-  SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
-  SetTimer(hwnd, TIMER_STARTUP_BACKUP, 4000, nullptr);
-  SetTimer(hwnd, TIMER_AUTOBACKUP, 30 * 60 * 1000, nullptr);
-  SetTimer(hwnd, TIMER_UPDATE_CHECK, 2 * 60 * 60 * 1000, nullptr);
+    bg_brush = CreateSolidBrush(CLIENIX_BOOT_BG);
 
-  state.sync_titlebar_theme(theme == "dark");
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = WindowProc;
+    wc.hInstance = hInstance;
+    wc.lpszClassName = L"CLIENIX_MAIN_WND";
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = bg_brush;
+    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_CLIENIX_ICON));
+    wc.hIconSm = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_CLIENIX_ICON));
+    RegisterClassExW(&wc);
 
-  ShowWindow(hwnd, nCmdShow == SW_HIDE ? SW_SHOWNORMAL : nCmdShow);
-  UpdateWindow(hwnd);
+    HWND hwnd = CreateWindowExW(
+      WS_EX_APPWINDOW, L"CLIENIX_MAIN_WND",
+      L"CLIENIX — Client Management System",
+      WS_OVERLAPPEDWINDOW,
+      CW_USEDEFAULT, CW_USEDEFAULT, 1340, 840,
+      nullptr, nullptr, hInstance, nullptr);
+    if (!hwnd) {
+      DWORD win_err = GetLastError();
+      append_startup_log("CreateWindowExW failed: err=" + std::to_string(win_err));
+      MessageBoxW(
+        nullptr,
+        utf8_to_wide("تعذر إنشاء نافذة البرنامج (رمز الخطأ " + std::to_string(win_err) + ").").c_str(),
+        L"CLIENIX",
+        MB_ICONERROR | MB_RTLREADING | MB_RIGHT);
+      state.stop_bg();
+      state.db.shutdown();
+      if (bg_brush) DeleteObject(bg_brush);
+      CoUninitialize();
+      return 1;
+    }
 
-  std::wstring user_data_folder = utf8_to_wide((fs::path(app_dir) / "webview_cache").string());
-  CreateCoreWebView2EnvironmentWithOptions(
-    nullptr, user_data_folder.c_str(), nullptr,
-    Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-      [&state, app_dir](HRESULT, ICoreWebView2Environment* env) -> HRESULT {
-        if (!env) return E_FAIL;
-        return env->CreateCoreWebView2Controller(
-          state.hwnd,
-          Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            [&state, app_dir](HRESULT, ICoreWebView2Controller* controller) -> HRESULT {
-              if (!controller) return E_FAIL;
-              state.controller = controller;
-              state.controller->get_CoreWebView2(&state.webview);
+    state.hwnd = hwnd;
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
+    SetTimer(hwnd, TIMER_STARTUP_BACKUP, 4000, nullptr);
+    SetTimer(hwnd, TIMER_AUTOBACKUP, 30 * 60 * 1000, nullptr);
+    SetTimer(hwnd, TIMER_UPDATE_CHECK, 2 * 60 * 60 * 1000, nullptr);
 
-              // Match WebView2 background to boot navy and hide until first NavigationCompleted to eliminate white flash
-              ComPtr<ICoreWebView2Controller2> ctrl2;
-              if (SUCCEEDED(state.controller.As(&ctrl2)) && ctrl2) {
-                ctrl2->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255, 7, 25, 52});
-              }
-              state.controller->put_IsVisible(FALSE);
+    state.sync_titlebar_theme(theme == "dark");
 
-              RECT bounds{};
-              GetClientRect(state.hwnd, &bounds);
-              state.controller->put_Bounds(bounds);
+    ShowWindow(hwnd, nCmdShow == SW_HIDE ? SW_SHOWNORMAL : nCmdShow);
+    UpdateWindow(hwnd);
 
-              ComPtr<ICoreWebView2Settings> settings;
-              state.webview->get_Settings(&settings);
-              if (settings) {
-                settings->put_AreDefaultContextMenusEnabled(FALSE);
-                settings->put_AreDevToolsEnabled(FALSE);
-                settings->put_IsStatusBarEnabled(FALSE);
-              }
+    fs::path wv2_cache_base = is_dir_writable_w(app_dir_w) ? app_dir_w : get_local_clienix_dir(app_dir_w);
+    fs::path user_data_path = wv2_cache_base / L"webview_cache";
+    fs::create_directories(user_data_path, ec);
+    std::wstring user_data_folder = user_data_path.wstring();
+    append_startup_log("Using WebView2 cache folder: " + wide_to_utf8(user_data_folder));
 
-              ComPtr<ICoreWebView2_3> webview3;
-              if (SUCCEEDED(state.webview.As(&webview3))) {
-                std::wstring ui_dir = utf8_to_wide((fs::path(app_dir) / "ui").string());
-                webview3->SetVirtualHostNameToFolderMapping(
-                  L"clienix.local", ui_dir.c_str(),
-                  COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
-              }
+    auto report_wv2_failure = [&state](const std::string& stage, HRESULT hr) {
+      append_startup_log("WebView2 failure at " + stage + ": hr=" + format_hr_hex(hr));
+      if (state.shutting_down.load()) return;
+      std::string msg = "تعذر تشغيل واجهة العرض (WebView2) على هذا الجهاز.\n"
+                        "المرحلة: " + stage + "\n"
+                        "رمز الخطأ: " + format_hr_hex(hr) + "\n\n"
+                        "يرجى تثبيت أو إصلاح Microsoft Edge WebView2 Runtime ثم إعادة المحاولة.\n"
+                        "ملف التشخيص: " + wide_to_utf8(get_startup_log_path().wstring());
+      MessageBoxW(state.hwnd, utf8_to_wide(msg).c_str(), L"CLIENIX - خطأ في التشغيل", MB_ICONERROR | MB_RTLREADING | MB_RIGHT);
+      if (state.hwnd && IsWindow(state.hwnd)) {
+        DestroyWindow(state.hwnd);
+      } else {
+        PostQuitMessage(1);
+      }
+    };
 
-              state.webview->add_NavigationCompleted(
-                Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                  [&state](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
-                    state.web_ready = true;
-                    if (state.controller) state.controller->put_IsVisible(TRUE);
-                    InvalidateRect(state.hwnd, nullptr, FALSE);
-                    return S_OK;
-                  }).Get(), nullptr);
+    HRESULT env_create_hr = CreateCoreWebView2EnvironmentWithOptions(
+      nullptr, user_data_folder.c_str(), nullptr,
+      Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+        [&state, ui_dir_w, report_wv2_failure](HRESULT env_hr, ICoreWebView2Environment* env) -> HRESULT {
+          if (FAILED(env_hr) || !env) {
+            report_wv2_failure("CreateEnvironmentCompleted", FAILED(env_hr) ? env_hr : E_FAIL);
+            return FAILED(env_hr) ? env_hr : E_FAIL;
+          }
+          HRESULT ctrl_req_hr = env->CreateCoreWebView2Controller(
+            state.hwnd,
+            Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+              [&state, ui_dir_w, report_wv2_failure](HRESULT ctrl_hr, ICoreWebView2Controller* controller) -> HRESULT {
+                if (FAILED(ctrl_hr) || !controller) {
+                  report_wv2_failure("CreateControllerCompleted", FAILED(ctrl_hr) ? ctrl_hr : E_FAIL);
+                  return FAILED(ctrl_hr) ? ctrl_hr : E_FAIL;
+                }
+                state.controller = controller;
+                state.controller->get_CoreWebView2(&state.webview);
+                if (!state.webview) {
+                  report_wv2_failure("get_CoreWebView2", E_FAIL);
+                  return E_FAIL;
+                }
+
+                // Match WebView2 background to boot navy and hide until first NavigationCompleted to eliminate white flash
+                ComPtr<ICoreWebView2Controller2> ctrl2;
+                if (SUCCEEDED(state.controller.As(&ctrl2)) && ctrl2) {
+                  ctrl2->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255, 7, 25, 52});
+                }
+                state.controller->put_IsVisible(FALSE);
+
+                RECT bounds{};
+                GetClientRect(state.hwnd, &bounds);
+                state.controller->put_Bounds(bounds);
+
+                ComPtr<ICoreWebView2Settings> settings;
+                state.webview->get_Settings(&settings);
+                if (settings) {
+                  settings->put_AreDefaultContextMenusEnabled(FALSE);
+                  settings->put_AreDevToolsEnabled(FALSE);
+                  settings->put_IsStatusBarEnabled(FALSE);
+                }
+
+                ComPtr<ICoreWebView2_3> webview3;
+                if (SUCCEEDED(state.webview.As(&webview3))) {
+                  std::wstring ui_dir = ui_dir_w.wstring();
+                  webview3->SetVirtualHostNameToFolderMapping(
+                    L"clienix.local", ui_dir.c_str(),
+                    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
+                }
+
+                state.webview->add_NavigationCompleted(
+                  Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                    [&state](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* nav_args) -> HRESULT {
+                      BOOL nav_ok = TRUE;
+                      COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                      if (nav_args) {
+                        nav_args->get_IsSuccess(&nav_ok);
+                        nav_args->get_WebErrorStatus(&status);
+                      }
+                      if (!nav_ok) {
+                        append_startup_log("NavigationCompleted failed with status=" + std::to_string(static_cast<int>(status)));
+                      } else {
+                        append_startup_log("NavigationCompleted succeeded");
+                      }
+                      state.web_ready = true;
+                      if (state.controller) state.controller->put_IsVisible(TRUE);
+                      InvalidateRect(state.hwnd, nullptr, FALSE);
+                      return S_OK;
+                    }).Get(), nullptr);
 
               state.webview->add_WebMessageReceived(
                 Callback<ICoreWebView2WebMessageReceivedEventHandler>(
@@ -918,20 +1105,51 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     return S_OK;
                   }).Get(), nullptr);
 
-              state.webview->Navigate(L"https://clienix.local/app.html");
-              return S_OK;
-            }).Get());
-      }).Get());
+                HRESULT nav_hr = state.webview->Navigate(L"https://clienix.local/app.html");
+                if (FAILED(nav_hr)) {
+                  report_wv2_failure("Navigate", nav_hr);
+                }
+                return S_OK;
+              }).Get());
+          if (FAILED(ctrl_req_hr)) {
+            report_wv2_failure("CreateCoreWebView2Controller", ctrl_req_hr);
+          }
+          return ctrl_req_hr;
+        }).Get());
 
-  MSG msg{};
-  while (GetMessageW(&msg, nullptr, 0, 0)) {
-    TranslateMessage(&msg);
-    DispatchMessageW(&msg);
+    if (FAILED(env_create_hr)) {
+      report_wv2_failure("CreateCoreWebView2EnvironmentWithOptions", env_create_hr);
+    }
+
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+
+    state.stop_bg();
+    state.db.shutdown();
+    if (bg_brush) DeleteObject(bg_brush);
+    CoUninitialize();
+    return static_cast<int>(msg.wParam);
+  } catch (const std::exception& ex) {
+    append_startup_log(std::string("Unhandled C++ exception in wWinMain: ") + ex.what());
+    MessageBoxW(
+      nullptr,
+      utf8_to_wide(std::string("حدث خطأ غير متوقع أثناء تشغيل البرنامج:\n") + ex.what() +
+                   "\n\nملف السجل: " + wide_to_utf8(get_startup_log_path().wstring())).c_str(),
+      L"CLIENIX - خطأ",
+      MB_ICONERROR | MB_RTLREADING | MB_RIGHT);
+  } catch (...) {
+    append_startup_log("Unhandled unknown exception in wWinMain");
+    MessageBoxW(
+      nullptr,
+      utf8_to_wide("حدث خطأ غير معروف أثناء تشغيل البرنامج.\n\nملف السجل: " +
+                   wide_to_utf8(get_startup_log_path().wstring())).c_str(),
+      L"CLIENIX - خطأ",
+      MB_ICONERROR | MB_RTLREADING | MB_RIGHT);
   }
-
-  state.stop_bg();
-  state.db.shutdown();
-  DeleteObject(bg_brush);
+  if (bg_brush) DeleteObject(bg_brush);
   CoUninitialize();
-  return static_cast<int>(msg.wParam);
+  return 1;
 }

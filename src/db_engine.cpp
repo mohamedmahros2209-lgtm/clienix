@@ -142,6 +142,32 @@ bool write_text_file_atomic(const fs::path& p, const std::string& text) {
 std::string read_text_file(const std::string& p) { return read_text_file(u8p(p)); }
 bool write_text_file_atomic(const std::string& p, const std::string& text) { return write_text_file_atomic(u8p(p), text); }
 
+fs::path local_appdata_clienix_dir() {
+#ifdef _WIN32
+  const wchar_t* local_app = _wgetenv(L"LOCALAPPDATA");
+  if (local_app && *local_app) {
+    return fs::path(local_app) / L"CLIENIX";
+  }
+#endif
+  return fs::path();
+}
+
+bool is_dir_writable(const fs::path& dir) {
+  std::error_code ec;
+  if (dir.empty()) return false;
+  fs::create_directories(dir, ec);
+  if (ec) return false;
+  fs::path probe = dir / ".clienix_write_test.tmp";
+  {
+    std::ofstream out(probe, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out << "1";
+    if (!out.good()) return false;
+  }
+  fs::remove(probe, ec);
+  return true;
+}
+
 std::string role_label_ar(const std::string& role) {
   if (role == "admin") return "مدير عام";
   if (role == "manager") return "مدير";
@@ -316,7 +342,8 @@ struct DbEngine::Impl {
   sqlite3* get_sqlite(const std::string& path, std::string* err) {
     if (sqlite_conn) return sqlite_conn;
     fs::path p = u8p(path);
-    if (p.has_parent_path()) fs::create_directories(p.parent_path());
+    std::error_code ec;
+    if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
     if (sqlite3_open(path.c_str(), &sqlite_conn) != SQLITE_OK) {
       if (err) *err = sqlite_conn ? sqlite3_errmsg(sqlite_conn) : "Failed to open SQLite";
       close_connections();
@@ -338,6 +365,14 @@ struct DbEngine::Impl {
 
 #ifdef CLIENIX_HAS_LIBPQ
   PGconn* get_pg(const PgConfig& cfg, std::string* err) {
+#ifdef _WIN32
+    HMODULE pq_mod = GetModuleHandleW(L"libpq.dll");
+    if (!pq_mod) pq_mod = LoadLibraryW(L"libpq.dll");
+    if (!pq_mod) {
+      if (err) *err = "تعذر تحميل مكتبة libpq.dll الخاصة بـ PostgreSQL. تأكد من وجود ملفات DLL بجانب البرنامج.";
+      return nullptr;
+    }
+#endif
     std::string ci = build_pg_conninfo(cfg);
     if (pg_conn && pg_conninfo == ci && PQstatus(pg_conn) == CONNECTION_OK) {
       return pg_conn;
@@ -371,20 +406,32 @@ void DbEngine::shutdown() {
 }
 
 std::string DbEngine::config_file_path() const {
-  return p8(u8p(app_dir_) / "office_config.json");
+  fs::path app_cfg = u8p(app_dir_) / "office_config.json";
+  std::error_code ec;
+  if (fs::exists(app_cfg, ec) || is_dir_writable(u8p(app_dir_))) {
+    return p8(app_cfg);
+  }
+  fs::path local_dir = local_appdata_clienix_dir();
+  if (!local_dir.empty()) return p8(local_dir / "office_config.json");
+  return p8(app_cfg);
 }
 
 std::string DbEngine::ui_prefs_file_path() const {
-  return p8(u8p(app_dir_) / "ui_prefs.json");
+  fs::path app_prefs = u8p(app_dir_) / "ui_prefs.json";
+  std::error_code ec;
+  if (fs::exists(app_prefs, ec) || is_dir_writable(u8p(app_dir_))) {
+    return p8(app_prefs);
+  }
+  fs::path local_dir = local_appdata_clienix_dir();
+  if (!local_dir.empty()) return p8(local_dir / "ui_prefs.json");
+  return p8(app_prefs);
 }
 
 std::string DbEngine::login_prefs_file_path() const {
-#ifdef _WIN32
-  const wchar_t* local_app = _wgetenv(L"LOCALAPPDATA");
-  if (local_app && *local_app) {
-    return p8(fs::path(local_app) / L"CLIENIX" / L"login_prefs.json");
+  fs::path local_dir = local_appdata_clienix_dir();
+  if (!local_dir.empty()) {
+    return p8(local_dir / "login_prefs.json");
   }
-#endif
   return p8(u8p(app_dir_) / "login_prefs.json");
 }
 
@@ -395,12 +442,16 @@ void DbEngine::load_office_config() {
   auto_backup_cfg_ = AutoBackupConfig{};
 
   std::string raw = read_text_file(config_file_path());
+  bool has_custom_data_dir = false;
   if (!raw.empty()) {
     bool ok = false;
     JsonValue cfg = JsonValue::parse(raw, &ok);
     if (ok && cfg.is_object()) {
       std::string dd = trim_str(cfg.get("data_dir").as_string());
-      if (!dd.empty()) data_dir_ = dd;
+      if (!dd.empty()) {
+        data_dir_ = dd;
+        has_custom_data_dir = true;
+      }
       std::string bk = to_lower_ascii(trim_str(cfg.get("db_backend").as_string()));
       if (bk == "postgres" || bk == "postgresql" || bk == "pg") {
         backend_ = "postgres";
@@ -429,9 +480,16 @@ void DbEngine::load_office_config() {
     }
   }
 
+  std::error_code ec;
+  if (!has_custom_data_dir && !fs::exists(u8p(app_dir_) / "archive.db", ec) && !is_dir_writable(u8p(app_dir_))) {
+    fs::path local_dir = local_appdata_clienix_dir();
+    if (!local_dir.empty()) {
+      data_dir_ = p8(local_dir / "Data");
+    }
+  }
+
   db_path_ = p8(u8p(data_dir_) / "archive.db");
   archive_dir_ = p8(u8p(data_dir_) / "Archive");
-  std::error_code ec;
   fs::create_directories(u8p(archive_dir_), ec);
 }
 
