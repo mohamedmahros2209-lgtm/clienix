@@ -127,11 +127,28 @@ jobs:
           cmake --build $buildDir --config Release
           if ($LASTEXITCODE -ne 0) { throw "CMake build failed with exit code $LASTEXITCODE" }
 
-          # Bundle PostgreSQL runtime DLLs cleanly inside stage_app so CLIENIX Setup.exe creates all files upon install
+          # Bundle PostgreSQL & MSVC x64 CRT runtime DLLs cleanly inside stage_app so CLIENIX runs on clean PCs without redistributables
           $stage = Join-Path $buildDir 'stage_app'
           Get-ChildItem "$env:PG_ROOT\bin\*.dll" -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match '^(libpq|libcrypto|libssl|libintl|libiconv|zlib|libwinpthread|libeay32|ssleay32|libgcc|libstdc\+\+)' } |
+            Where-Object { $_.Name -match '^(libpq|libcrypto|libssl|libintl|libiconv|zlib|libzstd|liblz4|libwinpthread|libeay32|ssleay32|libgcc|libstdc\+\+|libgssapi|krb5|comerr|k5sprt|gssapi)' } |
             ForEach-Object { Copy-Item $_.FullName $stage -Force }
+
+          $crtDirs = @()
+          if ($env:VCToolsRedistDir -and (Test-Path $env:VCToolsRedistDir)) {
+            $crtDirs += Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+          }
+          $crtDirs += "$env:SystemRoot\System32"
+          foreach ($crtName in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'concrt140.dll')) {
+            if (-not (Test-Path (Join-Path $stage $crtName))) {
+              foreach ($dir in $crtDirs) {
+                $candidate = Join-Path $dir $crtName
+                if (Test-Path $candidate) {
+                  Copy-Item $candidate $stage -Force
+                  break
+                }
+              }
+            }
+          }
 
           # Verify staged files exist before running Inno Setup
           Write-Host "STAGE = $stage"
