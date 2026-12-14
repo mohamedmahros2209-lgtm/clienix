@@ -94,6 +94,9 @@ jobs:
           # 5. Ensure offline preview vendor scripts exist in ui\vendor if not committed
           New-Item -ItemType Directory -Path "$root\ui\vendor" -Force | Out-Null
           $vendorFiles = @{
+            'jszip.min.js'           = 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js'
+            'docx-preview.min.js'    = 'https://cdn.jsdelivr.net/npm/docx-preview@0.3.3/dist/docx-preview.min.js'
+            'exceljs.min.js'         = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js'
             'pdf.min.js'             = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js'
             'pdf.worker.min.js'      = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js'
             'xlsx.full.min.js'       = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'
@@ -105,7 +108,6 @@ jobs:
               Invoke-WebRequest -Uri $kv.Value -UseBasicParsing -OutFile $dst
             }
           }
-
           echo "CLIENIX_SRC=$root" >> $env:GITHUB_ENV
 
       - name: Run C++20 Core Unit Tests
