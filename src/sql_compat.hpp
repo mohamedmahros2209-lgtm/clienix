@@ -306,6 +306,12 @@ inline std::vector<std::string> sqlite_schema_statements() {
     "client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,"
     "PRIMARY KEY (user_id, client_id))",
 
+    "CREATE TABLE IF NOT EXISTS user_client_files ("
+    "user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,"
+    "client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,"
+    "file_id INTEGER NOT NULL REFERENCES client_files(id) ON DELETE CASCADE,"
+    "PRIMARY KEY (user_id, client_id, file_id))",
+
     "CREATE TABLE IF NOT EXISTS custom_client_fields ("
     "id INTEGER PRIMARY KEY AUTOINCREMENT,"
     "field_key TEXT UNIQUE NOT NULL,"
@@ -355,6 +361,7 @@ inline std::vector<std::string> sqlite_schema_statements() {
     "CREATE INDEX IF NOT EXISTS idx_documents_year ON documents(doc_year)",
     "CREATE INDEX IF NOT EXISTS idx_folders_client_parent ON folders(client_id, parent_id)",
     "CREATE INDEX IF NOT EXISTS idx_client_files_cid ON client_files(client_id)",
+    "CREATE INDEX IF NOT EXISTS idx_user_client_files_uc ON user_client_files(user_id, client_id)",
     "CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(client_id, done, due_date)",
     "CREATE INDEX IF NOT EXISTS idx_audit_username ON audit_log(username)",
     "CREATE INDEX IF NOT EXISTS idx_client_reports_cid ON client_reports(client_id, category)"

@@ -814,15 +814,80 @@ inline std::string build_clients_workbook_styles_xml() {
     "</styleSheet>";
 }
 
+inline std::string build_legal_entity_comment_xml() {
+  return
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    "<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+    "<authors><author>CLIENIX</author></authors>"
+    "<commentList>"
+    "<comment ref=\"I1\" authorId=\"0\">"
+    "<text>"
+    "<r><rPr><b/><sz val=\"10\"/><color rgb=\"FF0F172A\"/><rFont val=\"Segoe UI\"/></rPr>"
+    "<t xml:space=\"preserve\">اختر رقم الكيان القانوني (من 1 إلى 9):\n"
+    "1 = فردي\n"
+    "2 = توصية بسيطة\n"
+    "3 = تضامن\n"
+    "4 = شركة واقع\n"
+    "5 = واقع ورثة\n"
+    "6 = ذات مسؤولية محدودة\n"
+    "7 = شخص واحد\n"
+    "8 = توصية بالأسهم\n"
+    "9 = مساهمة</t>"
+    "</r>"
+    "</text>"
+    "</comment>"
+    "</commentList>"
+    "</comments>";
+}
+
+inline std::string build_legal_entity_vml_drawing() {
+  return
+    "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" "
+    "xmlns:o=\"urn:schemas-microsoft-com:office:office\" "
+    "xmlns:x=\"urn:schemas-microsoft-com:office:excel\">"
+    "<o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"1\"/></o:shapelayout>"
+    "<v:shapetype id=\"_x0000_t202\" coordsize=\"21600,20200\" o:spt=\"202\" path=\"m,l,21600r21600,l21600,xe\">"
+    "<v:stroke joinstyle=\"miter\"/><v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/>"
+    "</v:shapetype>"
+    "<v:shape id=\"_x0000_s1025\" type=\"#_x0000_t202\" "
+    "style=\"position:absolute;margin-left:620pt;margin-top:15pt;width:190pt;height:155pt;z-index:1;visibility:hidden\" "
+    "fillcolor=\"#ffffe1\" o:insetmode=\"auto\">"
+    "<v:fill color2=\"#ffffe1\"/>"
+    "<v:shadow on=\"t\" color=\"black\" obscured=\"t\"/>"
+    "<v:path o:connecttype=\"none\"/>"
+    "<v:textbox style=\"mso-direction-alt:auto\"><div style=\"text-align:right\"></div></v:textbox>"
+    "<x:ClientData ObjectType=\"Note\">"
+    "<x:MoveWithCells/>"
+    "<x:SizeWithCells/>"
+    "<x:Anchor>9, 15, 0, 10, 12, 60, 10, 20</x:Anchor>"
+    "<x:AutoFill>False</x:AutoFill>"
+    "<x:Row>0</x:Row>"
+    "<x:Column>8</x:Column>"
+    "</x:ClientData>"
+    "</v:shape>"
+    "</xml>";
+}
+
+inline std::string build_sheet1_comments_rels() {
+  return
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing\" Target=\"../drawings/vmlDrawing1.vml\"/>"
+    "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"../comments1.xml\"/>"
+    "</Relationships>";
+}
+
 inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<ImportedClientRow>& rows) {
   const std::string content_types =
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
     "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
     "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+    "<Default Extension=\"vml\" ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/>"
     "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
     "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
     "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
     "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
+    "<Override PartName=\"/xl/comments1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml\"/>"
     "</Types>";
 
   const std::string rels_root =
@@ -849,7 +914,8 @@ inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<Import
 
   std::string sheet1 =
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
-    "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+    "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
+    "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
     "<sheetViews><sheetView rightToLeft=\"1\" workbookViewId=\"0\"/></sheetViews>"
     "<cols>"
     "<col min=\"1\" max=\"1\" width=\"28\" customWidth=\"1\"/>"
@@ -906,7 +972,7 @@ inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<Import
     sheet1 += "</row>";
     ++rnum;
   }
-  sheet1 += "</sheetData></worksheet>";
+  sheet1 += "</sheetData><legacyDrawing r:id=\"rId1\"/></worksheet>";
 
   return build_store_zip({
     {"[Content_Types].xml", content_types},
@@ -914,6 +980,9 @@ inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<Import
     {"xl/workbook.xml", workbook},
     {"xl/_rels/workbook.xml.rels", wb_rels},
     {"xl/styles.xml", styles},
+    {"xl/comments1.xml", build_legal_entity_comment_xml()},
+    {"xl/drawings/vmlDrawing1.vml", build_legal_entity_vml_drawing()},
+    {"xl/worksheets/_rels/sheet1.xml.rels", build_sheet1_comments_rels()},
     {"xl/worksheets/sheet1.xml", sheet1},
   });
 }
@@ -923,10 +992,12 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
     "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
     "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+    "<Default Extension=\"vml\" ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/>"
     "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
     "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
     "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
     "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
+    "<Override PartName=\"/xl/comments1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml\"/>"
     "</Types>";
 
   const std::string rels_root =
@@ -968,7 +1039,8 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
 
   std::string sheet1 =
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
-    "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+    "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
+    "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
     "<sheetViews><sheetView rightToLeft=\"1\" workbookViewId=\"0\"/></sheetViews>"
     "<cols>"
     "<col min=\"1\" max=\"1\" width=\"28\" customWidth=\"1\"/>"
@@ -994,7 +1066,7 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
   for (int c = 0; c < static_cast<int>(headers.size()); ++c) {
     sheet1 += "<c r=\"" + col_index_to_letters(c) + "2\" t=\"inlineStr\" s=\"2\"><is><t></t></is></c>";
   }
-  sheet1 += "</row></sheetData></worksheet>";
+  sheet1 += "</row></sheetData><legacyDrawing r:id=\"rId1\"/></worksheet>";
 
   return build_store_zip({
     {"[Content_Types].xml", content_types},
@@ -1002,6 +1074,9 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
     {"xl/workbook.xml", workbook},
     {"xl/_rels/workbook.xml.rels", wb_rels},
     {"xl/styles.xml", styles},
+    {"xl/comments1.xml", build_legal_entity_comment_xml()},
+    {"xl/drawings/vmlDrawing1.vml", build_legal_entity_vml_drawing()},
+    {"xl/worksheets/_rels/sheet1.xml.rels", build_sheet1_comments_rels()},
     {"xl/worksheets/sheet1.xml", sheet1},
   });
 }

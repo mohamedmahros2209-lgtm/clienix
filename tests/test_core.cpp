@@ -147,6 +147,7 @@ void test_sql_compat_and_tax_validation() {
   bool found_user_view_perms = false;
   bool found_client_reports = false;
   bool found_reports_idx = false;
+  bool found_user_client_files = false;
   for (const auto& s : stmts) {
     assert(s.find("idx_documents_deleted") == std::string::npos);
     assert(s.find("UNIQUE(file_number, file_sub)") == std::string::npos);
@@ -175,12 +176,17 @@ void test_sql_compat_and_tax_validation() {
     if (s.find("idx_client_reports_cid") != std::string::npos) {
       found_reports_idx = true;
     }
+    if (s.find("CREATE TABLE IF NOT EXISTS user_client_files") != std::string::npos &&
+        s.find("file_id INTEGER NOT NULL") != std::string::npos) {
+      found_user_client_files = true;
+    }
   }
   assert(found_doc_date);
   assert(found_national_id);
   assert(found_user_view_perms);
   assert(found_client_reports);
   assert(found_reports_idx);
+  assert(found_user_client_files);
   auto post_idx = sql_compat::post_migration_index_statements();
   assert(!post_idx.empty());
   assert(post_idx[0].find("idx_documents_deleted") != std::string::npos);
@@ -267,6 +273,17 @@ void test_xlsx_compat() {
   row1.einvoice_portal = {"einv_u1", "EinvP@ss1", "einv1@gmail.com", "EinvMail1"};
   auto exp_xlsx = xlsx_compat::generate_clients_xlsx_bytes({row1});
   assert(exp_xlsx.size() > 300);
+  auto check_ooxml_legal_comment = [](const std::vector<uint8_t>& zip_bytes) {
+    std::string raw(reinterpret_cast<const char*>(zip_bytes.data()), zip_bytes.size());
+    assert(raw.find("xl/comments1.xml") != std::string::npos);
+    assert(raw.find("xl/drawings/vmlDrawing1.vml") != std::string::npos);
+    assert(raw.find("xl/worksheets/_rels/sheet1.xml.rels") != std::string::npos);
+    assert(raw.find("ref=\"I1\"") != std::string::npos);
+    assert(raw.find("1 = فردي") != std::string::npos);
+    assert(raw.find("9 = مساهمة") != std::string::npos);
+  };
+  check_ooxml_legal_comment(tpl);
+  check_ooxml_legal_comment(exp_xlsx);
   std::vector<std::vector<std::string>> exp_parsed;
   assert(xlsx_compat::parse_xlsx_bytes(exp_xlsx, exp_parsed, err));
   assert(exp_parsed.size() == 2);

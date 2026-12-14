@@ -178,6 +178,41 @@
       .replace(/"/g, '&quot;');
   }
 
+  function sanitizePreviewHtml(rawHtml) {
+    const html = String(rawHtml ?? '');
+    if (!html) return '';
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(html, 'text/html');
+      const blocked = doc.querySelectorAll(
+        'script, iframe, frame, frameset, object, embed, applet, base, link, meta, style, svg, math, form, input, button, textarea, select, noscript, template'
+      );
+      blocked.forEach((el) => el.remove());
+      doc.querySelectorAll('*').forEach((el) => {
+        Array.from(el.attributes).forEach((attr) => {
+          const name = attr.name.toLowerCase();
+          const val = String(attr.value || '').trim();
+          const valLower = val.replace(/[\u0000-\u0020\u00A0]+/g, '').toLowerCase();
+          if (name.startsWith('on') || name === 'srcdoc') {
+            el.removeAttribute(attr.name);
+            return;
+          }
+          if (name === 'href' || name === 'src' || name === 'xlink:href' || name === 'action' || name === 'formaction' || name === 'poster') {
+            if (valLower.startsWith('javascript:') || valLower.startsWith('vbscript:')) {
+              el.removeAttribute(attr.name);
+            } else if (valLower.startsWith('data:')) {
+              const safeImgData = el.tagName === 'IMG' && /^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,[a-z0-9+/=]+$/i.test(valLower);
+              if (!safeImgData) el.removeAttribute(attr.name);
+            }
+          }
+        });
+      });
+      return doc.body ? doc.body.innerHTML : '';
+    } catch (_) {
+      return escapeHtml(html);
+    }
+  }
+
   function isColHidden(key) {
     return state.hiddenColumns.includes(key);
   }
@@ -733,7 +768,7 @@
               ${vComm ? `<td dir="ltr">${escapeHtml(c.commercial_register)}</td>` : ''}
               ${vNat ? `<td dir="ltr">${escapeHtml(c.national_id)}</td>` : ''}
               ${vOffice ? `<td>${escapeHtml(c.tax_office)}</td>` : ''}
-              <td>${escapeHtml(formatLegalEntityLabel(c.legal_entity))}</td>
+              <td>${escapeHtml(normalizeLegalEntity(c.legal_entity))}</td>
               ${vAddr ? `<td>${escapeHtml(c.address)}</td>` : ''}
               <td>${escapeHtml(c.activity)}</td>
               ${vPhone ? `<td dir="ltr">${escapeHtml(c.phone)}</td>` : ''}
@@ -970,12 +1005,65 @@
     await openPrintPreviewModal({ title: 'عرض المستند', docId });
   }
 
-  function decodeBase64ToBlobUrl(b64, mime) {
+  function decodeBase64ToBytes(b64) {
+    if (!b64) return new Uint8Array(0);
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  function decodeBase64ToBlobUrl(b64, mime) {
+    const bytes = decodeBase64ToBytes(b64);
     const blob = new Blob([bytes], { type: mime || 'application/octet-stream' });
     return URL.createObjectURL(blob);
+  }
+
+  function decodeTextBytesSmart(bytes) {
+    if (!bytes || !bytes.length) return '';
+    let text = '';
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch (_) {
+      try {
+        text = new TextDecoder('windows-1256').decode(bytes);
+      } catch (__) {
+        text = new TextDecoder('utf-8').decode(bytes);
+      }
+    }
+    return text.replace(/^\uFEFF/, '');
+  }
+
+  async function loadPdfJsDoc(bytes) {
+    const lib = window.pdfjsLib;
+    if (!lib || typeof lib.getDocument !== 'function') return null;
+    try {
+      if (lib.GlobalWorkerOptions) {
+        lib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
+      }
+      return await lib.getDocument({ data: bytes.slice() }).promise;
+    } catch (_) {
+      return await lib.getDocument({ data: bytes.slice(), disableWorker: true }).promise;
+    }
+  }
+
+  function parseCustomPageRange(mode, fromRaw, toRaw, maxPages) {
+    if (mode !== 'custom') {
+      return { valid: true, isCustom: false, from: 1, to: maxPages || 0, rangeStr: '' };
+    }
+    const fStr = normalizeDigits(String(fromRaw ?? '')).trim();
+    const tStr = normalizeDigits(String(toRaw ?? '')).trim();
+    const fromVal = fStr ? parseInt(fStr, 10) : 1;
+    const toVal = tStr ? parseInt(tStr, 10) : (maxPages > 0 ? maxPages : fromVal);
+    if (!Number.isFinite(fromVal) || !Number.isFinite(toVal) || fromVal < 1 || toVal < 1 || fromVal > toVal) {
+      return { valid: false, error: 'مدى الصفحات غير صحيح — تأكد أن «من صفحة» أصغر من أو تساوي «إلى صفحة».' };
+    }
+    if (maxPages > 0 && fromVal > maxPages) {
+      return { valid: false, error: `رقم صفحة البداية (${fromVal}) أكبر من إجمالي صفحات المستند (${maxPages}).` };
+    }
+    const clampedTo = maxPages > 0 ? Math.min(toVal, maxPages) : toVal;
+    const rangeStr = fromVal === clampedTo ? String(fromVal) : `${fromVal}-${clampedTo}`;
+    return { valid: true, isCustom: true, from: fromVal, to: clampedTo, rangeStr };
   }
 
   async function openPrintPreviewModal({ title = 'عرض وتنسيق للطباعة', docId = 0, defaultOrientation = 'portrait', htmlBuilder = null }) {
@@ -986,9 +1074,11 @@
     const printers = (printersRes && printersRes.printers) || [];
     const defPrinter = (printersRes && printersRes.default) || '';
     const stampText = formatPrintStampText();
+    const docKind = previewRes && previewRes.ok ? String(previewRes.kind || '') : '';
+    const isRichDoc = Boolean(docId > 0 && previewRes && previewRes.ok && ['pdf', 'table', 'docx', 'text'].includes(docKind));
     const canWebviewPrint = Boolean(
       htmlBuilder ||
-      (previewRes && previewRes.ok && (previewRes.kind === 'image' || previewRes.kind === 'text' || previewRes.kind === 'table'))
+      (previewRes && previewRes.ok && ['image', 'text', 'table', 'docx', 'pdf'].includes(docKind))
     );
 
     openModal(title, `
@@ -1035,6 +1125,23 @@
               <option value="duplex_short">على الوجهين — الحافة القصيرة (Short Edge)</option>
             </select>
           </div>
+          <div class="clx-field">
+            <label for="pp-range-mode">مدى الطباعة (الصفحات)</label>
+            <select id="pp-range-mode" class="clx-select">
+              <option value="all" selected>طباعة المستند كله</option>
+              <option value="custom">صفحات مخصصة (من — إلى)</option>
+            </select>
+            <div id="pp-range-inputs" class="clx-range-grid hidden">
+              <div>
+                <label for="pp-page-from" style="font-size:11px;">من صفحة</label>
+                <input id="pp-page-from" class="clx-input" dir="ltr" type="number" min="1" value="1" placeholder="1" style="padding:6px 8px;font-size:13px;" />
+              </div>
+              <div>
+                <label for="pp-page-to" style="font-size:11px;">إلى صفحة</label>
+                <input id="pp-page-to" class="clx-input" dir="ltr" type="number" min="1" value="1" placeholder="1" style="padding:6px 8px;font-size:13px;" />
+              </div>
+            </div>
+          </div>
           ${printers.length ? `
             <div class="clx-field" style="margin-top:4px;">
               <label for="pp-printer-sel">الطابعة</label>
@@ -1058,23 +1165,61 @@
         </div>
 
         <div class="clx-print-canvas-wrap">
-          <div id="pp-paper-sheet" class="clx-print-paper orient-${defaultOrientation}">
+          <div id="pp-paper-sheet" class="clx-print-paper orient-${defaultOrientation} ${isRichDoc ? 'doc-mode' : ''}">
             <div id="pp-paper-inner"></div>
             <div id="pp-paper-stamp" class="clx-print-paper-stamp">${escapeHtml(stampText)}</div>
           </div>
         </div>
       </div>
-    `, () => {
+    `, async () => {
       const paperSel = document.getElementById('pp-paper');
       const orientSel = document.getElementById('pp-orient');
       const marginSel = document.getElementById('pp-margin');
       const scaleSel = document.getElementById('pp-scale');
       const duplexSel = document.getElementById('pp-duplex');
+      const rangeModeSel = document.getElementById('pp-range-mode');
+      const rangeInputsWrap = document.getElementById('pp-range-inputs');
+      const pageFromInp = document.getElementById('pp-page-from');
+      const pageToInp = document.getElementById('pp-page-to');
       const printerSel = document.getElementById('pp-printer-sel');
       const sheetEl = document.getElementById('pp-paper-sheet');
       const innerEl = document.getElementById('pp-paper-inner');
+      const msgEl = document.getElementById('pp-msg');
 
       let printableInnerHtml = '';
+      let pdfRenderedPages = []; // [{ pageNum, canvas }]
+      let knownTotalPages = 0;
+
+      const syncRangeInputsUi = () => {
+        const isCustom = rangeModeSel.value === 'custom';
+        rangeInputsWrap.classList.toggle('hidden', !isCustom);
+        if (pdfRenderedPages.length > 0) {
+          const parsed = parseCustomPageRange(rangeModeSel.value, pageFromInp.value, pageToInp.value, pdfRenderedPages.length);
+          pdfRenderedPages.forEach(({ pageNum, card }) => {
+            if (!card) return;
+            const inRange = !isCustom || !parsed.valid || (pageNum >= parsed.from && pageNum <= parsed.to);
+            card.classList.toggle('out-of-range', !inRange);
+          });
+        }
+      };
+
+      const syncPreviewLayout = () => {
+        const orient = orientSel.value;
+        const margin = marginSel.value;
+        const scale = Number(scaleSel.value || 1);
+        sheetEl.className = `clx-print-paper orient-${orient} ${isRichDoc ? 'doc-mode' : ''} ${margin === 'narrow' ? 'margin-narrow' : (margin === 'none' ? 'margin-none' : '')}`;
+        sheetEl.style.transform = scale === 1 ? 'none' : `scale(${scale})`;
+      };
+      paperSel.onchange = syncPreviewLayout;
+      orientSel.onchange = syncPreviewLayout;
+      marginSel.onchange = syncPreviewLayout;
+      scaleSel.onchange = syncPreviewLayout;
+      rangeModeSel.onchange = syncRangeInputsUi;
+      pageFromInp.oninput = syncRangeInputsUi;
+      pageToInp.oninput = syncRangeInputsUi;
+      syncPreviewLayout();
+      syncRangeInputsUi();
+
       if (htmlBuilder) {
         printableInnerHtml = htmlBuilder();
         innerEl.innerHTML = printableInnerHtml;
@@ -1082,6 +1227,7 @@
         if (!previewRes || !previewRes.ok) {
           innerEl.innerHTML = `<div class="clx-error-banner">${escapeHtml((previewRes && previewRes.error) || 'تعذرت معاينة المستند.')}</div>`;
         } else if (previewRes.kind === 'image') {
+          knownTotalPages = 1;
           const srcUrl = `data:${previewRes.mime || 'image/png'};base64,${previewRes.data_b64 || ''}`;
           printableInnerHtml = `
             <div class="clx-pdf-header">
@@ -1091,41 +1237,155 @@
             <img src="${srcUrl}" class="clx-print-img-preview" style="max-width:100%;height:auto;display:block;margin:0 auto;" alt="${escapeHtml(previewRes.filename || '')}" />`;
           innerEl.innerHTML = printableInnerHtml;
         } else if (previewRes.kind === 'text') {
+          const decodedText = previewRes.data_b64
+            ? decodeTextBytesSmart(decodeBase64ToBytes(previewRes.data_b64))
+            : (previewRes.text || '');
           printableInnerHtml = `
             <div class="clx-pdf-header">
               <strong>${escapeHtml(previewRes.filename || 'مستند نصي')}</strong>
-              <span dir="ltr" style="font-size:11px;color:#475569;">${escapeHtml(new Date().toISOString().slice(0, 10))}</span>
+              <span dir="ltr" style="font-size:11px;color:#475569;">${escapeHtml((previewRes.ext || '.txt').toUpperCase())}</span>
             </div>
-            <pre style="white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.7;margin:0;color:#0b2247;">${escapeHtml(previewRes.text || '')}</pre>`;
+            <pre class="clx-txt-sheet" dir="auto">${escapeHtml(decodedText)}</pre>`;
           innerEl.innerHTML = printableInnerHtml;
+        } else if (previewRes.kind === 'docx') {
+          innerEl.innerHTML = '<div class="clx-loading-state">جاري تحميل مستند Word...</div>';
+          let renderedHtml = '';
+          try {
+            if (window.mammoth && previewRes.data_b64) {
+              const bytes = decodeBase64ToBytes(previewRes.data_b64);
+              const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+              const resDocx = await window.mammoth.convertToHtml({ arrayBuffer: ab });
+              if (resDocx && resDocx.value) {
+                renderedHtml = `<div class="clx-docx-sheet" dir="auto">${sanitizePreviewHtml(resDocx.value)}</div>`;
+              }
+            }
+          } catch (_) {
+            renderedHtml = '';
+          }
+          if (!renderedHtml && previewRes.text) {
+            renderedHtml = `<pre class="clx-txt-sheet" dir="auto">${escapeHtml(previewRes.text)}</pre>`;
+          }
+          if (!renderedHtml) {
+            innerEl.innerHTML = `<div class="clx-error-banner">تعذرت قراءة محتوى ملف Word داخل البرنامج — يمكنك فتحه بالبرنامج الخارجي.</div>`;
+          } else {
+            printableInnerHtml = `
+              <div class="clx-pdf-header">
+                <strong>${escapeHtml(previewRes.filename || 'مستند Word')}</strong>
+                <span dir="ltr" style="font-size:11px;color:#475569;">DOCX</span>
+              </div>
+              ${renderedHtml}`;
+            innerEl.innerHTML = printableInnerHtml;
+          }
         } else if (previewRes.kind === 'table') {
-          const rows = Array.isArray(previewRes.rows) ? previewRes.rows : [];
-          const headRow = rows[0] || [];
-          const bodyRows = rows.slice(1);
-          printableInnerHtml = `
-            <div class="clx-pdf-header">
-              <strong>${escapeHtml(previewRes.filename || 'جدول بيانات Excel')}</strong>
-              <span dir="ltr" style="font-size:11px;color:#475569;">${rows.length} صف</span>
-            </div>
-            <div class="clx-xlsx-preview-wrap">
-              <table class="clx-xlsx-preview-table">
-                ${headRow.length ? `<thead><tr>${headRow.map((cell) => `<th>${escapeHtml(cell)}</th>`).join('')}</tr></thead>` : ''}
-                <tbody>
-                  ${bodyRows.length === 0
-                    ? `<tr><td colspan="${Math.max(1, headRow.length)}" style="text-align:center;padding:12px;">لا توجد بيانات إضافية في الجدول.</td></tr>`
-                    : bodyRows.map((rw) => `<tr>${headRow.map((_, ci) => `<td>${escapeHtml((rw && rw[ci]) || '')}</td>`).join('')}</tr>`).join('')}
-                </tbody>
-              </table>
-            </div>`;
-          innerEl.innerHTML = printableInnerHtml;
+          innerEl.innerHTML = '<div class="clx-loading-state">جاري تجهيز جدول Excel...</div>';
+          let builtWorkbook = false;
+          if (window.XLSX && previewRes.data_b64) {
+            try {
+              const bytes = decodeBase64ToBytes(previewRes.data_b64);
+              const wb = window.XLSX.read(bytes, { type: 'array', cellDates: true });
+              const sheetNames = Array.isArray(wb.SheetNames) ? wb.SheetNames : [];
+              if (sheetNames.length > 0) {
+                builtWorkbook = true;
+                let activeIdx = 0;
+                const renderSheetTab = (idx) => {
+                  activeIdx = idx;
+                  const sName = sheetNames[idx];
+                  const ws = wb.Sheets[sName];
+                  const htmlTable = sanitizePreviewHtml(window.XLSX.utils.sheet_to_html(ws, { editable: false }));
+                  const headerHtml = `
+                    <div class="clx-pdf-header">
+                      <strong>${escapeHtml(previewRes.filename || 'ملف Excel')} — ${escapeHtml(sName)}</strong>
+                      <span style="font-size:11px;color:#475569;">ورقة ${idx + 1} من ${sheetNames.length}</span>
+                    </div>`;
+                  printableInnerHtml = `${headerHtml}<div class="clx-xlsx-sheet-box" dir="auto">${htmlTable}</div>`;
+                  const tabsHtml = sheetNames.length > 1
+                    ? `<div class="clx-xlsx-tabs">${sheetNames.map((n, si) => `<button type="button" class="clx-xlsx-tab ${si === activeIdx ? 'active' : ''}" data-sidx="${si}">${escapeHtml(n)}</button>`).join('')}</div>`
+                    : '';
+                  innerEl.innerHTML = `${headerHtml}${tabsHtml}<div class="clx-xlsx-sheet-box" dir="auto">${htmlTable}</div>`;
+                  innerEl.querySelectorAll('.clx-xlsx-tab').forEach((tb) => {
+                    tb.onclick = () => renderSheetTab(Number(tb.getAttribute('data-sidx') || 0));
+                  });
+                };
+                renderSheetTab(0);
+              }
+            } catch (_) {
+              builtWorkbook = false;
+            }
+          }
+          if (!builtWorkbook) {
+            const rows = Array.isArray(previewRes.rows) ? previewRes.rows : [];
+            const headRow = rows[0] || [];
+            const bodyRows = rows.slice(1);
+            printableInnerHtml = `
+              <div class="clx-pdf-header">
+                <strong>${escapeHtml(previewRes.filename || 'جدول بيانات Excel')}</strong>
+                <span dir="ltr" style="font-size:11px;color:#475569;">${rows.length} صف</span>
+              </div>
+              <div class="clx-xlsx-preview-wrap">
+                <table class="clx-xlsx-preview-table">
+                  ${headRow.length ? `<thead><tr>${headRow.map((cell) => `<th>${escapeHtml(cell)}</th>`).join('')}</tr></thead>` : ''}
+                  <tbody>
+                    ${bodyRows.length === 0
+                      ? `<tr><td colspan="${Math.max(1, headRow.length)}" style="text-align:center;padding:12px;">لا توجد بيانات إضافية في الجدول.</td></tr>`
+                      : bodyRows.map((rw) => `<tr>${headRow.map((_, ci) => `<td>${escapeHtml((rw && rw[ci]) || '')}</td>`).join('')}</tr>`).join('')}
+                  </tbody>
+                </table>
+              </div>`;
+            innerEl.innerHTML = printableInnerHtml;
+          }
         } else if (previewRes.kind === 'pdf') {
-          state._previewBlobUrl = decodeBase64ToBlobUrl(previewRes.data_b64 || '', 'application/pdf');
-          innerEl.innerHTML = `
-            <div class="clx-pdf-header">
-              <strong>${escapeHtml(previewRes.filename || 'ملف PDF')}</strong>
-              <span style="font-size:11px;color:#475569;">اضغط «طباعة مباشرة على الطابعة» للطباعة مع الختم التلقائي والوجهين</span>
-            </div>
-            <iframe class="clx-print-pdf-frame" src="${state._previewBlobUrl}#toolbar=1&navpanes=0" title="معاينة PDF"></iframe>`;
+          innerEl.innerHTML = '<div class="clx-loading-state">جاري عرض صفحات PDF...</div>';
+          const pdfBytes = decodeBase64ToBytes(previewRes.data_b64 || '');
+          let pdfDoc = null;
+          try {
+            pdfDoc = await loadPdfJsDoc(pdfBytes);
+          } catch (_) {
+            pdfDoc = null;
+          }
+          if (pdfDoc && pdfDoc.numPages > 0) {
+            knownTotalPages = pdfDoc.numPages;
+            pageFromInp.max = String(pdfDoc.numPages);
+            pageToInp.max = String(pdfDoc.numPages);
+            pageToInp.value = String(pdfDoc.numPages);
+            innerEl.innerHTML = `
+              <div class="clx-doc-toolbar-note">
+                <strong>${escapeHtml(previewRes.filename || 'ملف PDF')}</strong>
+                <span>عدد الصفحات: ${pdfDoc.numPages}</span>
+              </div>
+              <div id="pp-pdf-pages-host" class="clx-pdf-pages"></div>`;
+            const host = document.getElementById('pp-pdf-pages-host');
+            const renderScale = pdfDoc.numPages > 25 ? 1.25 : 1.5;
+            for (let pNum = 1; pNum <= pdfDoc.numPages; pNum += 1) {
+              if (!document.getElementById('pp-pdf-pages-host')) break;
+              const page = await pdfDoc.getPage(pNum);
+              const viewport = page.getViewport({ scale: renderScale });
+              const card = document.createElement('div');
+              card.className = 'clx-pdf-page-card';
+              card.setAttribute('data-page', String(pNum));
+              const badge = document.createElement('div');
+              badge.className = 'clx-pdf-page-badge';
+              badge.textContent = `صفحة ${pNum} من ${pdfDoc.numPages}`;
+              const canvas = document.createElement('canvas');
+              canvas.className = 'clx-pdf-canvas';
+              canvas.width = Math.floor(viewport.width);
+              canvas.height = Math.floor(viewport.height);
+              card.appendChild(badge);
+              card.appendChild(canvas);
+              host.appendChild(card);
+              const ctx = canvas.getContext('2d');
+              await page.render({ canvasContext: ctx, viewport }).promise;
+              pdfRenderedPages.push({ pageNum: pNum, canvas, card });
+            }
+            syncRangeInputsUi();
+          } else {
+            state._previewBlobUrl = decodeBase64ToBlobUrl(previewRes.data_b64 || '', 'application/pdf');
+            innerEl.innerHTML = `
+              <div class="clx-pdf-header">
+                <strong>${escapeHtml(previewRes.filename || 'ملف PDF')}</strong>
+                <span style="font-size:11px;color:#475569;">اضغط «طباعة مباشرة على الطابعة» للطباعة مع الختم التلقائي</span>
+              </div>
+              <iframe class="clx-print-pdf-frame" src="${state._previewBlobUrl}#toolbar=1&navpanes=0" title="معاينة PDF"></iframe>`;
+          }
         } else {
           innerEl.innerHTML = `
             <div style="padding:32px 20px;text-align:center;">
@@ -1135,19 +1395,6 @@
             </div>`;
         }
       }
-
-      const syncPreviewLayout = () => {
-        const orient = orientSel.value;
-        const margin = marginSel.value;
-        const scale = Number(scaleSel.value || 1);
-        sheetEl.className = `clx-print-paper orient-${orient} ${margin === 'narrow' ? 'margin-narrow' : (margin === 'none' ? 'margin-none' : '')}`;
-        sheetEl.style.transform = scale === 1 ? 'none' : `scale(${scale})`;
-      };
-      paperSel.onchange = syncPreviewLayout;
-      orientSel.onchange = syncPreviewLayout;
-      marginSel.onchange = syncPreviewLayout;
-      scaleSel.onchange = syncPreviewLayout;
-      syncPreviewLayout();
 
       const propsBtn = document.getElementById('pp-printer-props-btn');
       if (propsBtn) {
@@ -1170,12 +1417,22 @@
             syncPreviewLayout();
             showToast('تم تحديث إعدادات الطابعة بنجاح.');
           } else if (res && !res.ok) {
-            document.getElementById('pp-msg').textContent = res.error || 'تعذر فتح خصائص الطابعة.';
+            msgEl.textContent = res.error || 'تعذر فتح خصائص الطابعة.';
           }
         };
       }
 
-      const prepareExportSheet = () => {
+      const buildSelectedRangeOrError = () => {
+        const parsed = parseCustomPageRange(rangeModeSel.value, pageFromInp.value, pageToInp.value, knownTotalPages);
+        if (!parsed.valid) {
+          msgEl.textContent = parsed.error || 'مدى الصفحات غير صحيح.';
+          return null;
+        }
+        msgEl.textContent = '';
+        return parsed;
+      };
+
+      const prepareExportSheet = (parsedRange) => {
         const scale = Number(scaleSel.value || 1);
         applyDynamicPrintPageStyle({
           paperSize: paperSel.value,
@@ -1183,16 +1440,36 @@
           margin: marginSel.value,
         });
         const exportSheet = document.getElementById('clx-pdf-export-sheet');
+        let bodyHtml = printableInnerHtml;
+        let preSliced = false;
+        if (pdfRenderedPages.length > 0) {
+          const chosen = parsedRange.isCustom
+            ? pdfRenderedPages.filter((p) => p.pageNum >= parsedRange.from && p.pageNum <= parsedRange.to)
+            : pdfRenderedPages;
+          bodyHtml = chosen.map((p) => `
+            <div class="clx-pdf-print-page">
+              <img src="${p.canvas.toDataURL('image/png')}" alt="صفحة ${p.pageNum}" />
+            </div>`).join('');
+          preSliced = true;
+        }
         exportSheet.innerHTML = `
-          <div style="${scale !== 1 ? `zoom:${scale};` : ''}">${printableInnerHtml}</div>
+          <div style="${scale !== 1 ? `zoom:${scale};` : ''}">${bodyHtml}</div>
           ${buildPrintFooterStampHtml()}`;
-        return exportSheet;
+        return { exportSheet, preSliced };
       };
 
       const printBtn = document.getElementById('pp-print-btn');
       if (printBtn) {
         printBtn.onclick = async () => {
-          const exportSheet = prepareExportSheet();
+          const parsedRange = buildSelectedRangeOrError();
+          if (!parsedRange) return;
+          if (docKind === 'pdf' && pdfRenderedPages.length === 0) {
+            if (document.getElementById('pp-direct-print-btn')) {
+              document.getElementById('pp-direct-print-btn').click();
+              return;
+            }
+          }
+          const { exportSheet, preSliced } = prepareExportSheet(parsedRange);
           if (window.chrome && window.chrome.webview) {
             printBtn.disabled = true;
             const res = await callBackend('print_webview_direct', {
@@ -1200,6 +1477,7 @@
               duplex: duplexSel.value,
               orientation: orientSel.value,
               paper_size: paperSel.value.toLowerCase(),
+              page_ranges: preSliced ? '' : parsedRange.rangeStr,
             });
             printBtn.disabled = false;
             if (res && res.ok) {
@@ -1210,7 +1488,7 @@
             }
             if (res && !res.fallback_window_print) {
               exportSheet.innerHTML = '';
-              document.getElementById('pp-msg').textContent = res.error || 'تعذرت الطباعة.';
+              msgEl.textContent = res.error || 'تعذرت الطباعة.';
               return;
             }
           }
@@ -1225,7 +1503,9 @@
       const pdfBtn = document.getElementById('pp-pdf-btn');
       if (pdfBtn) {
         pdfBtn.onclick = async () => {
-          const exportSheet = prepareExportSheet();
+          const parsedRange = buildSelectedRangeOrError();
+          if (!parsedRange) return;
+          const { exportSheet } = prepareExportSheet(parsedRange);
           if (window.chrome && window.chrome.webview) {
             const res = await callBackend('export_clients_pdf', {});
             exportSheet.innerHTML = '';
@@ -1244,6 +1524,8 @@
       const directBtn = document.getElementById('pp-direct-print-btn');
       if (directBtn) {
         directBtn.onclick = async () => {
+          const parsedRange = buildSelectedRangeOrError();
+          if (!parsedRange) return;
           directBtn.disabled = true;
           const printer = printerSel ? printerSel.value : '';
           const res = await callBackend('print_document', {
@@ -1252,13 +1534,14 @@
             duplex: duplexSel.value,
             orientation: orientSel.value,
             paper_size: paperSel.value.toLowerCase(),
+            page_ranges: parsedRange.rangeStr,
           });
           directBtn.disabled = false;
           if (res && res.ok) {
             closeModal();
             showToast('تم إرسال المستند إلى الطابعة مع تذييل المستخدم والتاريخ.');
           } else {
-            document.getElementById('pp-msg').textContent = (res && res.error) || 'تعذرت الطباعة.';
+            msgEl.textContent = (res && res.error) || 'تعذرت الطباعة.';
           }
         };
       }
@@ -1544,6 +1827,7 @@
     const clients = Array.from(clientMap.values());
     const u = existing || {};
     const assignedIds = new Set((u.allowed_client_ids || []).map((x) => Number(x)));
+    const assignedFileIds = new Set((u.allowed_file_ids || []).map((x) => Number(x)));
     const isEdit = Boolean(existing);
 
     openModal(isEdit ? `تعديل المستخدم: ${u.username}` : 'إضافة مستخدم جديد', `
@@ -1596,7 +1880,7 @@
         </div>
         <div class="clx-field clx-col-span-2 hidden" id="um-clients-box">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <label>اختر العملاء المسموح بهم</label>
+            <label>اختر العملاء والملفات المسموح بهم</label>
             <div style="display:flex;align-items:center;gap:8px;">
               <span id="um-selected-count" class="clx-badge clx-badge-cyan">0 محدد</span>
               <button type="button" class="clx-btn clx-btn-secondary" id="um-select-all-btn" style="padding:4px 10px;font-size:12px;">تحديد الكل</button>
@@ -1608,24 +1892,43 @@
           </div>
           <div class="clx-pick-list" id="um-client-list">
             ${clients.length === 0 ? '<div style="padding:10px;color:var(--clx-ink-muted);">لا يوجد عملاء بعد.</div>' : clients.map((c) => {
+              const cFiles = Array.isArray(c.files) ? c.files : [];
+              const hasAnyExplicitFile = cFiles.some((f) => assignedFileIds.has(Number(f.id)));
+              const clientAssigned = assignedIds.has(Number(c.id));
               const filesTokens = [
                 c.file_number || '',
                 c.file_sub || '',
                 (c.file_number && c.file_sub) ? `${c.file_number}/${c.file_sub}` : '',
-                ...(c.files || []).flatMap((f) => [
+                ...cFiles.flatMap((f) => [
                   f.file_number || '',
                   f.file_sub || '',
                   (f.file_number && f.file_sub) ? `${f.file_number}/${f.file_sub}` : '',
                 ]),
               ].filter(Boolean).join(' ');
+              const singleFileId = cFiles.length === 1 ? Number(cFiles[0].id || 0) : 0;
               return `
-              <label class="clx-pick-row"
+              <div class="um-client-group"
+                data-client-id="${c.id}"
                 data-name="${escapeHtml(normalizeDigits(c.client_name || '').toLowerCase())}"
                 data-files="${escapeHtml(normalizeDigits(filesTokens).toLowerCase())}">
-                <input type="checkbox" class="um-client-chk" value="${c.id}" ${assignedIds.has(Number(c.id)) ? 'checked' : ''} />
-                <span>${escapeHtml(c.client_name)}${Number(c.archived) === 1 ? ' (محفوظ)' : ''}</span>
-                <span dir="ltr" style="color:var(--clx-ink-muted);">${escapeHtml(c.file_number)}${c.file_sub ? '/' + escapeHtml(c.file_sub) : ''}</span>
-              </label>`;
+                <label class="clx-pick-row">
+                  <input type="checkbox" class="um-client-chk" value="${c.id}" data-single-file-id="${singleFileId}" ${clientAssigned ? 'checked' : ''} />
+                  <span>${escapeHtml(c.client_name)}${Number(c.archived) === 1 ? ' (محفوظ)' : ''}</span>
+                  <span dir="ltr" style="color:var(--clx-ink-muted);">${escapeHtml(c.file_number)}${c.file_sub ? '/' + escapeHtml(c.file_sub) : ''}</span>
+                </label>
+                ${cFiles.length > 1 ? cFiles.map((f) => {
+                  const isPrim = Number(f.is_primary) === 1;
+                  const fChecked = clientAssigned && (!hasAnyExplicitFile || assignedFileIds.has(Number(f.id)));
+                  const fCode = `${f.file_number || ''}${f.file_sub ? '/' + f.file_sub : ''}`;
+                  return `
+                  <label class="clx-pick-subrow">
+                    <input type="checkbox" class="um-file-chk" data-client-id="${c.id}" value="${f.id}" ${fChecked ? 'checked' : ''} />
+                    <span class="clx-pick-subbadge ${isPrim ? '' : 'is-sub'}">${isPrim ? 'رئيسي' : 'فرعي'}</span>
+                    <span dir="ltr" style="font-weight:700;">${escapeHtml(fCode)}</span>
+                    <span style="color:var(--clx-ink-muted);">${escapeHtml(f.label || (isPrim ? 'الملف الأساسي' : 'ملف فرعي'))}</span>
+                  </label>`;
+                }).join('') : ''}
+              </div>`;
             }).join('')}
           </div>
         </div>
@@ -1642,16 +1945,26 @@
       const nameSearchInp = document.getElementById('um-client-name-q');
       const fileSearchInp = document.getElementById('um-client-file-q');
 
+      const syncGroupParentFromChildren = (cid) => {
+        const parentChk = document.querySelector(`.um-client-chk[value="${cid}"]`);
+        const fileChks = Array.from(document.querySelectorAll(`.um-file-chk[data-client-id="${cid}"]`));
+        if (!parentChk || fileChks.length === 0) return;
+        const checkedCount = fileChks.filter((x) => x.checked).length;
+        parentChk.checked = checkedCount > 0;
+        parentChk.indeterminate = checkedCount > 0 && checkedCount < fileChks.length;
+      };
+
       const syncSelectAllBtnLabel = () => {
         if (!selAllBtn) return;
-        const visibleChks = Array.from(document.querySelectorAll('#um-client-list .clx-pick-row:not(.hidden) .um-client-chk'));
-        const allChecked = visibleChks.length > 0 && visibleChks.every((chk) => chk.checked);
+        const visibleChks = Array.from(document.querySelectorAll('#um-client-list .um-client-group:not(.hidden) .um-client-chk'));
+        const allChecked = visibleChks.length > 0 && visibleChks.every((chk) => chk.checked && !chk.indeterminate);
         selAllBtn.textContent = allChecked ? 'إلغاء تحديد الكل' : 'تحديد الكل';
         selAllBtn.disabled = visibleChks.length === 0;
       };
 
       const updateCount = () => {
-        countBadge.textContent = `${document.querySelectorAll('.um-client-chk:checked').length} محدد`;
+        const selectedClients = document.querySelectorAll('.um-client-chk:checked').length;
+        countBadge.textContent = `${selectedClients} محدد`;
         syncSelectAllBtnLabel();
       };
       const syncUi = () => {
@@ -1662,17 +1975,37 @@
       };
       roleSel.onchange = syncUi;
       scopeSel.onchange = syncUi;
-      document.querySelectorAll('.um-client-chk').forEach((c) => { c.onchange = updateCount; });
+
+      document.querySelectorAll('.um-client-group').forEach((grp) => {
+        syncGroupParentFromChildren(grp.getAttribute('data-client-id'));
+      });
+
+      document.querySelectorAll('.um-client-chk').forEach((cChk) => {
+        cChk.onchange = () => {
+          const cid = cChk.value;
+          cChk.indeterminate = false;
+          document.querySelectorAll(`.um-file-chk[data-client-id="${cid}"]`).forEach((fChk) => {
+            fChk.checked = cChk.checked;
+          });
+          updateCount();
+        };
+      });
+      document.querySelectorAll('.um-file-chk').forEach((fChk) => {
+        fChk.onchange = () => {
+          syncGroupParentFromChildren(fChk.getAttribute('data-client-id'));
+          updateCount();
+        };
+      });
       updateCount();
       syncUi();
 
       const applyPickFilter = () => {
         const qName = normalizeDigits(nameSearchInp.value).trim().toLowerCase();
         const qFile = normalizeDigits(fileSearchInp.value).trim().toLowerCase();
-        document.querySelectorAll('#um-client-list .clx-pick-row').forEach((row) => {
-          const okName = !qName || (row.getAttribute('data-name') || '').includes(qName);
-          const okFile = !qFile || (row.getAttribute('data-files') || '').includes(qFile);
-          row.classList.toggle('hidden', !(okName && okFile));
+        document.querySelectorAll('#um-client-list .um-client-group').forEach((grp) => {
+          const okName = !qName || (grp.getAttribute('data-name') || '').includes(qName);
+          const okFile = !qFile || (grp.getAttribute('data-files') || '').includes(qFile);
+          grp.classList.toggle('hidden', !(okName && okFile));
         });
         syncSelectAllBtnLabel();
       };
@@ -1680,9 +2013,19 @@
       fileSearchInp.oninput = applyPickFilter;
 
       selAllBtn.onclick = () => {
-        const visibleChks = Array.from(document.querySelectorAll('#um-client-list .clx-pick-row:not(.hidden) .um-client-chk'));
-        const shouldCheck = !visibleChks.every((chk) => chk.checked);
-        visibleChks.forEach((chk) => { chk.checked = shouldCheck; });
+        const visibleGroups = Array.from(document.querySelectorAll('#um-client-list .um-client-group:not(.hidden)'));
+        const visibleChks = visibleGroups.map((g) => g.querySelector('.um-client-chk')).filter(Boolean);
+        const shouldCheck = !visibleChks.every((chk) => chk.checked && !chk.indeterminate);
+        visibleGroups.forEach((grp) => {
+          const p = grp.querySelector('.um-client-chk');
+          if (p) {
+            p.checked = shouldCheck;
+            p.indeterminate = false;
+          }
+          grp.querySelectorAll('.um-file-chk').forEach((fChk) => {
+            fChk.checked = shouldCheck;
+          });
+        });
         updateCount();
       };
 
@@ -1691,7 +2034,24 @@
         err.classList.add('hidden');
         const role = roleSel.value;
         const scope = role === 'admin' ? 'all' : scopeSel.value;
-        const ids = Array.from(document.querySelectorAll('.um-client-chk:checked')).map((x) => Number(x.value));
+        const ids = [];
+        const fileIds = [];
+        document.querySelectorAll('.um-client-group').forEach((grp) => {
+          const cid = Number(grp.getAttribute('data-client-id'));
+          const pChk = grp.querySelector('.um-client-chk');
+          const subChks = Array.from(grp.querySelectorAll('.um-file-chk'));
+          if (subChks.length > 0) {
+            const checkedSubs = subChks.filter((x) => x.checked).map((x) => Number(x.value));
+            if (checkedSubs.length > 0) {
+              ids.push(cid);
+              fileIds.push(...checkedSubs);
+            }
+          } else if (pChk && pChk.checked) {
+            ids.push(cid);
+            const sfid = Number(pChk.getAttribute('data-single-file-id') || 0);
+            if (sfid > 0) fileIds.push(sfid);
+          }
+        });
         if (scope === 'selected' && ids.length === 0) {
           err.textContent = 'اختر عميلًا واحدًا على الأقل أو غيّر النطاق إلى جميع العملاء.';
           err.classList.remove('hidden');
@@ -1704,6 +2064,7 @@
           role,
           client_scope: scope,
           allowed_client_ids: ids,
+          allowed_file_ids: fileIds,
           can_add: document.getElementById('um-add').checked,
           can_edit: document.getElementById('um-edit').checked,
           can_delete: document.getElementById('um-del').checked,
@@ -1854,7 +2215,7 @@
       return extras.length ? normalizeDigits(extras.map((f) => f.file_sub || f.file_number).join(' ')).trim() : '';
     }
     if (key === 'legal_entity') {
-      return formatLegalEntityLabel(c.legal_entity || '');
+      return normalizeLegalEntity(c.legal_entity || '');
     }
     return normalizeDigits(c[key] || '').trim();
   }
@@ -1989,7 +2350,7 @@
             ${showComm ? `<td dir="ltr">${escapeHtml(c.commercial_register)}</td>` : ''}
             ${showNat ? `<td dir="ltr">${escapeHtml(c.national_id)}</td>` : ''}
             ${showOffice ? `<td>${escapeHtml(c.tax_office)}</td>` : ''}
-            ${showLegal ? `<td>${escapeHtml(formatLegalEntityLabel(c.legal_entity))}</td>` : ''}
+            ${showLegal ? `<td>${escapeHtml(normalizeLegalEntity(c.legal_entity))}</td>` : ''}
             ${showAct ? `<td>${escapeHtml(c.activity)}</td>` : ''}
             ${showPhone ? `<td dir="ltr">${escapeHtml(c.phone)}</td>` : ''}
             ${showAddr ? `<td>${escapeHtml(c.address)}</td>` : ''}
@@ -2352,7 +2713,7 @@
         const row = e.target.closest('tr.clx-client-row[data-client-id]');
         if (row) {
           const cid = Number(row.getAttribute('data-client-id'));
-          state.selectedClientId = (Number(state.selectedClientId) === cid) ? cid : cid;
+          state.selectedClientId = cid;
           tbody.querySelectorAll('tr.clx-client-row').forEach((tr) => {
             tr.classList.toggle('clx-row-selected', Number(tr.getAttribute('data-client-id')) === cid);
           });
@@ -2959,7 +3320,7 @@
           ${infoItem('رقم الفصل (الملف)', client.file_number, true)}
           ${infoItem('الرقم الفرعي (داخل الفصل)', client.file_sub, true)}
           ${canViewField('tax_office') ? infoItem('المأمورية التابع لها', client.tax_office) : ''}
-          ${infoItem('الكيان القانوني', formatLegalEntityLabel(client.legal_entity))}
+          ${infoItem('الكيان القانوني', normalizeLegalEntity(client.legal_entity))}
           ${canViewField('address') ? infoItem('العنوان', client.address) : ''}
           ${canViewField('phone') ? infoItem('رقم الهاتف', client.phone, true) : ''}
           ${infoItem('المسؤول / جهة الاتصال', client.contact_person)}
@@ -2972,16 +3333,16 @@
       </div>
       <div class="clx-panel">
         <div class="clx-toolbar">
-          <h3 style="margin:0;">ملفات العميل (الرئيسي والفرعية)</h3>
+          <h3 style="margin:0;">ملفات العميل (${client.has_restricted_files ? 'المصرّح بها' : 'الرئيسي والفرعية'})</h3>
           <div class="clx-toolbar-group">
-            ${canAdd ? '<button type="button" class="clx-btn clx-btn-primary" id="add-subfile-btn">+ إضافة ملف فرعي</button>' : ''}
+            ${(canAdd && !client.has_restricted_files) ? '<button type="button" class="clx-btn clx-btn-primary" id="add-subfile-btn">+ إضافة ملف فرعي</button>' : ''}
           </div>
         </div>
         <div class="clx-table-wrap">
           <table class="clx-table clx-table-grid">
-            <thead><tr><th>النوع</th><th>رقم الفصل</th><th>الرقم الفرعي</th><th>الوصف</th><th>المستندات</th><th>الحالة</th>${showFileActions ? '<th>إجراءات</th>' : ''}</tr></thead>
+            <thead><tr><th>النوع</th><th>رقم الفصل</th><th>الرقم الفرعي</th><th>الوصف</th><th>المستندات</th><th>الحالة</th>${(showFileActions && !client.has_restricted_files) ? '<th>إجراءات</th>' : ''}</tr></thead>
             <tbody>
-              ${(client.files || []).length === 0 ? `<tr><td colspan="${showFileActions ? 7 : 6}" style="text-align:center;padding:14px;">لا توجد ملفات مسجلة.</td></tr>` :
+              ${(client.files || []).length === 0 ? `<tr><td colspan="${(showFileActions && !client.has_restricted_files) ? 7 : 6}" style="text-align:center;padding:14px;">لا توجد ملفات مسجلة.</td></tr>` :
                 (client.files || []).map((f) => {
                   const isPrim = Number(f.is_primary) === 1;
                   const isHid = Number(f.is_hidden) === 1;
@@ -2994,7 +3355,7 @@
                     <td>${escapeHtml(f.label || (isPrim ? 'الملف الأساسي' : 'ملف فرعي'))}</td>
                     <td><span class="clx-badge clx-badge-cyan">${docsCount} مستند</span></td>
                     <td>${isHid ? '<span class="clx-badge clx-badge-rose">مخفي</span>' : '<span class="clx-badge clx-badge-emerald">ظاهر</span>'}</td>
-                    ${showFileActions ? `<td>${isPrim ? '—' : `
+                    ${(showFileActions && !client.has_restricted_files) ? `<td>${isPrim ? '—' : `
                       <div class="clx-file-actions">
                         ${canEdit ? `<button type="button" class="clx-btn clx-btn-secondary toggle-sf-btn" data-fid="${f.id}" data-hid="${isHid ? 0 : 1}">${isHid ? 'إظهار' : 'إخفاء'}</button>` : ''}
                         ${canEdit ? `<button type="button" class="clx-btn clx-btn-primary promote-sf-btn" data-fid="${f.id}" data-code="${escapeHtml(fileCode)}">تحويل لرئيسي</button>` : ''}
@@ -3011,9 +3372,9 @@
         const clientFiles = (client.files && client.files.length)
           ? client.files
           : [{ id: 0, file_number: client.file_number, file_sub: client.file_sub, label: 'الملف الأساسي', is_primary: 1 }];
-        const primaryFile = clientFiles.find((x) => Number(x.is_primary) === 1) || clientFiles[0];
+        const realPrimary = clientFiles.find((x) => Number(x.is_primary) === 1) || null;
         return clientFiles.map((f) => {
-          const isPrim = Number(f.is_primary) === 1 || (primaryFile && Number(f.id) === Number(primaryFile.id));
+          const isPrim = Number(f.is_primary) === 1 || (realPrimary && Number(f.id) === Number(realPrimary.id));
           const fid = Number(f.id || 0);
           const fileCode = `${f.file_number || ''}${f.file_sub ? '/' + f.file_sub : ''}`;
           const customSubLbl = (!isPrim && f.label && f.label !== 'ملف فرعي') ? ` (${f.label})` : '';
@@ -3509,6 +3870,7 @@
             <div style="font-size:12px;color:var(--clx-ink-muted);margin-top:4px;">${escapeHtml(def.desc)}</div>
           </div>
           <div class="clx-toolbar-group">
+            ${reports.length > 0 ? '<button type="button" class="clx-btn clx-btn-emerald" id="print-selected-reports-btn" disabled>طباعة المحدد (0)</button>' : ''}
             ${reports.length > 0 ? '<button type="button" class="clx-btn clx-btn-primary" id="print-all-reports-btn">طباعة كل التقارير</button>' : ''}
             <button type="button" class="clx-btn clx-btn-secondary" id="cat-back-reports">رجوع لأقسام التقارير</button>
             <button type="button" class="clx-btn clx-btn-secondary" id="cat-back-client">رجوع لملف العميل</button>
@@ -3539,17 +3901,21 @@
       <div class="clx-panel">
         <div class="clx-toolbar">
           <h3 style="margin:0;">التقارير المحفوظة (${reports.length})</h3>
+          ${reports.length > 0 ? '<div class="clx-toolbar-group"><button type="button" class="clx-btn clx-btn-secondary" id="select-all-reports-btn" style="padding:5px 12px;font-size:12px;">تحديد الكل</button></div>' : ''}
         </div>
         ${reports.length === 0
           ? '<div style="padding:18px;text-align:center;color:var(--clx-ink-muted);">لا توجد تقارير مسجّلة في هذا القسم حتى الآن.</div>'
           : `<div class="clx-report-entries">
-              ${reports.map((rep) => {
+              ${reports.map((rep, idx) => {
                 const mayEditThis = isAdmin || (state.user && rep.created_by === state.user.username);
                 return `
-                  <div class="clx-report-entry">
+                  <div class="clx-report-entry" data-report-id="${rep.id}">
                     <div class="clx-report-entry-head">
                       <div>
-                        <strong style="font-size:14px;">${escapeHtml(rep.report_title || def.label)}</strong>
+                        <label class="clx-report-chk-label">
+                          <input type="checkbox" class="cr-select-chk" data-id="${rep.id}" />
+                          <strong style="font-size:14px;">${idx + 1}. ${escapeHtml(rep.report_title || def.label)}</strong>
+                        </label>
                         <div class="clx-report-entry-meta">
                           <span>بواسطة: <strong dir="ltr">${escapeHtml(rep.created_by || '—')}</strong></span>
                           <span>·</span>
@@ -3573,6 +3939,48 @@
 
     document.getElementById('cat-back-reports').onclick = () => openClientReportsView(client);
     document.getElementById('cat-back-client').onclick = () => openClientWorkspace(client.id);
+
+    const selPrintBtn = document.getElementById('print-selected-reports-btn');
+    const selAllReportsBtn = document.getElementById('select-all-reports-btn');
+    const syncSelectedReportsUi = () => {
+      const chks = Array.from(document.querySelectorAll('.cr-select-chk'));
+      const checkedCount = chks.filter((c) => {
+        const entry = c.closest('.clx-report-entry');
+        if (entry) entry.classList.toggle('is-selected', c.checked);
+        return c.checked;
+      }).length;
+      if (selPrintBtn) {
+        selPrintBtn.disabled = checkedCount === 0;
+        selPrintBtn.textContent = `طباعة المحدد (${checkedCount})`;
+      }
+      if (selAllReportsBtn) {
+        const allChecked = chks.length > 0 && checkedCount === chks.length;
+        selAllReportsBtn.textContent = allChecked ? 'إلغاء تحديد الكل' : 'تحديد الكل';
+      }
+    };
+    document.querySelectorAll('.cr-select-chk').forEach((c) => {
+      c.onchange = syncSelectedReportsUi;
+    });
+    if (selAllReportsBtn) {
+      selAllReportsBtn.onclick = () => {
+        const chks = Array.from(document.querySelectorAll('.cr-select-chk'));
+        const nextChecked = !chks.every((c) => c.checked);
+        chks.forEach((c) => { c.checked = nextChecked; });
+        syncSelectedReportsUi();
+      };
+    }
+    if (selPrintBtn) {
+      selPrintBtn.onclick = () => {
+        const pickedIds = new Set(Array.from(document.querySelectorAll('.cr-select-chk:checked')).map((c) => Number(c.getAttribute('data-id'))));
+        const selectedReports = reports.filter((rep) => pickedIds.has(Number(rep.id)));
+        if (selectedReports.length === 0) return;
+        openPrintPreviewModal({
+          title: `طباعة التقارير المحددة (${selectedReports.length}) — ${def.label}`,
+          defaultOrientation: 'portrait',
+          htmlBuilder: () => buildReportsPrintableHtml(client, def, selectedReports),
+        });
+      };
+    }
 
     const printAllBtn = document.getElementById('print-all-reports-btn');
     if (printAllBtn) {

@@ -1,96 +1,106 @@
 cmake_minimum_required(VERSION 3.20)
-project(CLIENIX VERSION 1.0.3 LANGUAGES C CXX)
+project(CLIENIX LANGUAGES C CXX)
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+option(CLIENIX_ENABLE_LICENSING "Enable paid licensing checks" OFF)
+set(CLIENIX_APP_VERSION "1.0.3" CACHE STRING "CLIENIX application version")
+set(CLIENIX_REPO_HEX "" CACHE STRING "XOR-encoded GitHub repository slug")
+set(PG_ROOT "" CACHE PATH "PostgreSQL installation directory")
 
-# Dormant Paid Licensing Toggle: Keep OFF (0) for 100% free distribution right now;
-# switch to ON (1) in a future release to activate paid license key verification.
-option(CLIENIX_ENABLE_LICENSING "Enable paid license key verification" OFF)
+add_executable(make_icon tools/make_icon.cpp)
+set_target_properties(make_icon PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 
-set(CLIENIX_APP_VERSION "1.0.3" CACHE STRING "CLIENIX Semantic Version")
-set(CLIENIX_REPO_HEX "" CACHE STRING "XOR-encoded GitHub repository slug for silent updates")
-set(SQLITE_AMALGAMATION_DIR "${CMAKE_SOURCE_DIR}/vendor/sqlite" CACHE PATH "Path containing sqlite3.c and sqlite3.h")
-set(WEBVIEW2_DIR "${CMAKE_SOURCE_DIR}/vendor/webview2" CACHE PATH "Path to WebView2 native SDK (include + x64/WebView2LoaderStatic.lib)")
-set(PG_ROOT "" CACHE PATH "Path to PostgreSQL installation containing include/ and lib/libpq.lib")
-
-if(MSVC)
-  add_compile_options(/utf-8 /W3)
-endif()
-
-# 1) Build & run pure C++ icon generator -> clienix.ico
-add_executable(clienix_gen_icon src/make_icon.cpp)
-set(GENERATED_ICO "${CMAKE_BINARY_DIR}/clienix.ico")
+set(CLIENIX_ICON_PATH "${CMAKE_CURRENT_BINARY_DIR}/clienix.ico")
 add_custom_command(
-  OUTPUT "${GENERATED_ICO}"
-  COMMAND clienix_gen_icon "${GENERATED_ICO}"
-  DEPENDS clienix_gen_icon
-  COMMENT "Generating multi-resolution clienix.ico in pure C++"
+  OUTPUT "${CLIENIX_ICON_PATH}"
+  COMMAND make_icon "${CLIENIX_ICON_PATH}"
+  DEPENDS make_icon
+  COMMENT "Generating clienix.ico"
+  VERBATIM
 )
-add_custom_target(clienix_icon DEPENDS "${GENERATED_ICO}")
-set_source_files_properties("${GENERATED_ICO}" PROPERTIES GENERATED TRUE)
-set_source_files_properties(src/app.rc PROPERTIES OBJECT_DEPENDS "${GENERATED_ICO}")
 
-# 2) Build CLIENIX desktop executable (Win32 + WebView2 + SQLite3 + PostgreSQL libpq)
-set(CLIENIX_SOURCES
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/app.rc" "${CMAKE_CURRENT_BINARY_DIR}/app.rc" COPYONLY)
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/app.rc" PROPERTIES
+  OBJECT_DEPENDS "${CLIENIX_ICON_PATH}"
+)
+
+add_library(clienix_sqlite STATIC vendor/sqlite/sqlite3.c)
+target_include_directories(clienix_sqlite PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/vendor/sqlite")
+target_compile_definitions(clienix_sqlite PRIVATE
+  SQLITE_ENABLE_FTS5=1
+  SQLITE_ENABLE_JSON1=1
+)
+
+add_executable(CLIENIX WIN32
   src/main.cpp
   src/db_engine.cpp
-  "${SQLITE_AMALGAMATION_DIR}/sqlite3.c"
-  src/app.rc
+  "${CMAKE_CURRENT_BINARY_DIR}/app.rc"
 )
-
-add_executable(CLIENIX WIN32 ${CLIENIX_SOURCES})
-add_dependencies(CLIENIX clienix_icon)
+target_compile_features(CLIENIX PRIVATE cxx_std_20)
+if(MSVC)
+  target_compile_options(CLIENIX PRIVATE /utf-8 /EHsc)
+endif()
 
 target_include_directories(CLIENIX PRIVATE
-  "${CMAKE_SOURCE_DIR}/src"
-  "${CMAKE_BINARY_DIR}"
-  "${SQLITE_AMALGAMATION_DIR}"
-  "${WEBVIEW2_DIR}/build/native/include"
-  "${PG_ROOT}/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/vendor/sqlite"
+  "${CMAKE_CURRENT_SOURCE_DIR}/vendor/webview2/build/native/include"
+  "${CMAKE_CURRENT_BINARY_DIR}"
 )
+
+set(WV2_STATIC_LIB "${CMAKE_CURRENT_SOURCE_DIR}/vendor/webview2/build/native/x64/WebView2LoaderStatic.lib")
+if(NOT EXISTS "${WV2_STATIC_LIB}")
+  message(FATAL_ERROR "WebView2LoaderStatic.lib not found at ${WV2_STATIC_LIB}")
+endif()
+
+target_link_libraries(CLIENIX PRIVATE
+  clienix_sqlite
+  "${WV2_STATIC_LIB}"
+  dwmapi
+  ole32
+  shell32
+  comdlg32
+  winspool
+  crypt32
+  winhttp
+  gdiplus
+  shlwapi
+  advapi32
+  ws2_32
+  secur32
+)
+
+if(PG_ROOT AND EXISTS "${PG_ROOT}/include/libpq-fe.h" AND EXISTS "${PG_ROOT}/lib/libpq.lib")
+  target_include_directories(CLIENIX PRIVATE "${PG_ROOT}/include")
+  target_link_libraries(CLIENIX PRIVATE "${PG_ROOT}/lib/libpq.lib")
+  target_compile_definitions(CLIENIX PRIVATE CLIENIX_HAS_LIBPQ=1)
+else()
+  target_compile_definitions(CLIENIX PRIVATE CLIENIX_HAS_LIBPQ=0)
+endif()
+
+set(_CLIENIX_LIC_VAL 0)
+if(CLIENIX_ENABLE_LICENSING)
+  set(_CLIENIX_LIC_VAL 1)
+endif()
 
 target_compile_definitions(CLIENIX PRIVATE
   UNICODE
   _UNICODE
   NOMINMAX
+  WIN32_LEAN_AND_MEAN
   _CRT_SECURE_NO_WARNINGS
   CLIENIX_HAS_SQLITE=1
-  CLIENIX_HAS_LIBPQ=1
+  CLIENIX_LICENSING_ENABLED=${_CLIENIX_LIC_VAL}
   CLIENIX_APP_VERSION="${CLIENIX_APP_VERSION}"
-  $<$<BOOL:${CLIENIX_ENABLE_LICENSING}>:CLIENIX_LICENSING_ENABLED=1>
-  $<$<NOT:$<BOOL:${CLIENIX_ENABLE_LICENSING}>>:CLIENIX_LICENSING_ENABLED=0>
+  CLIENIX_REPO_HEX="${CLIENIX_REPO_HEX}"
 )
 
-if(NOT "${CLIENIX_REPO_HEX}" STREQUAL "")
-  target_compile_definitions(CLIENIX PRIVATE CLIENIX_REPO_HEX="${CLIENIX_REPO_HEX}")
-endif()
-
-target_link_libraries(CLIENIX PRIVATE
-  "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib"
-  "${PG_ROOT}/lib/libpq.lib"
-  winhttp
-  crypt32
-  dwmapi
-  shlwapi
-  shell32
-  ole32
-  comdlg32
-  advapi32
-  user32
-  gdi32
-  winspool
-)
-
-# 3) Stage final installation payload cleanly into ${CMAKE_BINARY_DIR}/stage_app
-set(STAGE_DIR "${CMAKE_BINARY_DIR}/stage_app")
-add_custom_command(TARGET CLIENIX POST_BUILD
+set(STAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/stage_app")
+add_custom_target(stage_clienix ALL
   COMMAND ${CMAKE_COMMAND} -E make_directory "${STAGE_DIR}"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:CLIENIX> "${STAGE_DIR}/CLIENIX.exe"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${GENERATED_ICO}" "${STAGE_DIR}/clienix.ico"
-  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/ui" "${STAGE_DIR}/ui"
-  COMMAND ${CMAKE_COMMAND} -E make_directory "${STAGE_DIR}/sql"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/sql/setup_postgres.sql" "${STAGE_DIR}/sql/setup_postgres.sql"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/docs/POSTGRES_SETUP_AR.txt" "${STAGE_DIR}/POSTGRES_SETUP_AR.txt"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:CLIENIX>" "${STAGE_DIR}/CLIENIX.exe"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CLIENIX_ICON_PATH}" "${STAGE_DIR}/clienix.ico"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/ui" "${STAGE_DIR}/ui"
+  DEPENDS CLIENIX "${CLIENIX_ICON_PATH}"
+  COMMENT "Staging CLIENIX app into ${STAGE_DIR}"
+  VERBATIM
 )
