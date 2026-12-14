@@ -744,6 +744,7 @@ struct ImportedClientRow {
   std::string national_id;
   std::string address;
   std::string tax_office;
+  std::string legal_entity;
   std::string activity;
   std::string phone;
   std::string contact_person;
@@ -859,26 +860,27 @@ inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<Import
     "<col min=\"6\" max=\"6\" width=\"20\" customWidth=\"1\"/>"
     "<col min=\"7\" max=\"7\" width=\"26\" customWidth=\"1\"/>"
     "<col min=\"8\" max=\"8\" width=\"22\" customWidth=\"1\"/>"
-    "<col min=\"9\" max=\"9\" width=\"22\" customWidth=\"1\"/>"
-    "<col min=\"10\" max=\"10\" width=\"18\" customWidth=\"1\"/>"
-    "<col min=\"11\" max=\"11\" width=\"20\" customWidth=\"1\"/>"
-    "<col min=\"12\" max=\"12\" width=\"26\" customWidth=\"1\"/>"
-    "<col min=\"13\" max=\"24\" width=\"26\" customWidth=\"1\"/>"
+    "<col min=\"9\" max=\"9\" width=\"20\" customWidth=\"1\"/>"
+    "<col min=\"10\" max=\"10\" width=\"22\" customWidth=\"1\"/>"
+    "<col min=\"11\" max=\"11\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"12\" max=\"12\" width=\"20\" customWidth=\"1\"/>"
+    "<col min=\"13\" max=\"13\" width=\"26\" customWidth=\"1\"/>"
+    "<col min=\"14\" max=\"25\" width=\"26\" customWidth=\"1\"/>"
     "</cols>"
     "<sheetData>";
 
   const std::vector<std::string> headers = {
     "اسم العميل", "رقم الفصل (الملف)", "الرقم الفرعي", "رقم التسجيل", "رقم السجل", "الرقم القومي",
-    "العنوان", "المأمورية التابع لها", "النشاط", "رقم التليفون", "المسؤول", "ملاحظات",
+    "العنوان", "المأمورية التابع لها", "الكيان القانوني", "النشاط", "رقم التليفون", "المسؤول", "ملاحظات",
     "اسم مستخدم الضرائب العامة", "كلمة سر الضرائب العامة", "بريد الضرائب العامة", "كلمة سر بريد الضرائب العامة",
     "اسم مستخدم الساب", "كلمة سر الساب", "بريد الساب", "كلمة سر بريد الساب",
     "اسم مستخدم الفاتورة الإلكترونية", "كلمة سر الفاتورة الإلكترونية", "بريد الفاتورة الإلكترونية", "كلمة سر بريد الفاتورة الإلكترونية"
   };
 
   auto header_style_for = [](int c) -> const char* {
-    if (c < 12) return "1";
-    if (c < 16) return "3";
-    if (c < 20) return "4";
+    if (c < 13) return "1";
+    if (c < 17) return "3";
+    if (c < 21) return "4";
     return "5";
   };
 
@@ -892,7 +894,7 @@ inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<Import
   for (const auto& cl : rows) {
     const std::vector<std::string> vals = {
       cl.client_name, cl.file_number, cl.file_sub, cl.tax_number, cl.commercial_register, cl.national_id,
-      cl.address, cl.tax_office, cl.activity, cl.phone, cl.contact_person, cl.notes,
+      cl.address, cl.tax_office, cl.legal_entity, cl.activity, cl.phone, cl.contact_person, cl.notes,
       cl.tax_portal.portal_user, cl.tax_portal.portal_password, cl.tax_portal.gmail_email, cl.tax_portal.gmail_password,
       cl.sab_portal.portal_user, cl.sab_portal.portal_password, cl.sab_portal.gmail_email, cl.sab_portal.gmail_password,
       cl.einvoice_portal.portal_user, cl.einvoice_portal.portal_password, cl.einvoice_portal.gmail_email, cl.einvoice_portal.gmail_password
@@ -949,18 +951,18 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
 
   const std::string styles = build_clients_workbook_styles_xml();
 
-  // 10 core client columns + 12 electronic portal columns (General Tax, SAB, E-Invoice)
+  // 11 core client columns + 12 electronic portal columns (General Tax, SAB, E-Invoice)
   const std::vector<std::string> headers = {
-    "اسم العميل", "رقم الفصل (الملف)", "الرقم الفرعي", "رقم التسجيل", "رقم السجل", "الرقم القومي", "العنوان", "المأمورية التابع لها", "النشاط", "رقم التليفون",
+    "اسم العميل", "رقم الفصل (الملف)", "الرقم الفرعي", "رقم التسجيل", "رقم السجل", "الرقم القومي", "العنوان", "المأمورية التابع لها", "الكيان القانوني (1-9)", "النشاط", "رقم التليفون",
     "اسم مستخدم الضرائب العامة", "كلمة سر الضرائب العامة", "بريد الضرائب العامة", "كلمة سر بريد الضرائب العامة",
     "اسم مستخدم الساب", "كلمة سر الساب", "بريد الساب", "كلمة سر بريد الساب",
     "اسم مستخدم الفاتورة الإلكترونية", "كلمة سر الفاتورة الإلكترونية", "بريد الفاتورة الإلكترونية", "كلمة سر بريد الفاتورة الإلكترونية"
   };
 
   auto header_style_for = [](int c) -> const char* {
-    if (c < 10) return "1";
-    if (c < 14) return "3";
-    if (c < 18) return "4";
+    if (c < 11) return "1";
+    if (c < 15) return "3";
+    if (c < 19) return "4";
     return "5";
   };
 
@@ -978,8 +980,9 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
     "<col min=\"7\" max=\"7\" width=\"26\" customWidth=\"1\"/>"
     "<col min=\"8\" max=\"8\" width=\"22\" customWidth=\"1\"/>"
     "<col min=\"9\" max=\"9\" width=\"22\" customWidth=\"1\"/>"
-    "<col min=\"10\" max=\"10\" width=\"18\" customWidth=\"1\"/>"
-    "<col min=\"11\" max=\"22\" width=\"26\" customWidth=\"1\"/>"
+    "<col min=\"10\" max=\"10\" width=\"22\" customWidth=\"1\"/>"
+    "<col min=\"11\" max=\"11\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"12\" max=\"23\" width=\"26\" customWidth=\"1\"/>"
     "</cols>"
     "<sheetData>"
     "<row r=\"1\" ht=\"26\" customHeight=\"1\">";
@@ -1019,6 +1022,7 @@ struct ClientSheetColumnMap {
   int national_id = -1;
   int address = 4;
   int tax_office = -1;
+  int legal_entity = -1;
   int activity = 5;
   int phone = 6;
   int contact = -1;
@@ -1041,7 +1045,7 @@ inline ClientSheetColumnMap detect_client_sheet_columns(const std::vector<std::s
 
   int matched = 0;
   ClientSheetColumnMap det;
-  det.name = det.file = det.file_sub = det.tax = det.comm = det.national_id = det.address = det.tax_office = det.activity = det.phone = det.contact = det.notes = -1;
+  det.name = det.file = det.file_sub = det.tax = det.comm = det.national_id = det.address = det.tax_office = det.legal_entity = det.activity = det.phone = det.contact = det.notes = -1;
   for (int i = 0; i < static_cast<int>(header.size()); ++i) {
     const std::string& h = header[static_cast<size_t>(i)];
 
@@ -1088,6 +1092,7 @@ inline ClientSheetColumnMap detect_client_sheet_columns(const std::vector<std::s
     else if (det.file_sub < 0 && match_any(h, {"الرقم الفرعي", "رقم فرعي", "الفرعي", "فرعي", "file_sub", "sub"})) { det.file_sub = i; ++matched; }
     else if (det.file < 0 && match_any(h, {"رقم الفصل", "فصل", "رقم الملف", "الملف", "file_number", "file"})) { det.file = i; ++matched; }
     else if (det.tax_office < 0 && match_any(h, {"المأمورية التابع لها", "المأمورية", "مأمورية", "مامورية", "tax_office", "tax office"})) { det.tax_office = i; ++matched; }
+    else if (det.legal_entity < 0 && match_any(h, {"الكيان القانوني", "الشكل القانوني", "الكيان", "legal_entity", "legal entity"})) { det.legal_entity = i; ++matched; }
     else if (det.tax < 0 && match_any(h, {"رقم التسجيل", "التسجيل الضريبي", "الضريبي", "tax"})) { det.tax = i; ++matched; }
     else if (det.comm < 0 && match_any(h, {"رقم السجل", "السجل التجاري", "السجل", "commercial"})) { det.comm = i; ++matched; }
     else if (det.national_id < 0 && match_any(h, {"الرقم القومي", "الرقم القومى", "رقم قومي", "رقم قومى", "قومي", "قومى", "national_id", "national id"})) { det.national_id = i; ++matched; }
@@ -1118,6 +1123,7 @@ inline ImportedClientRow map_client_row(const std::vector<std::string>& cols, co
   r.national_id = get(m.national_id);
   r.address = get(m.address);
   r.tax_office = get(m.tax_office);
+  r.legal_entity = get(m.legal_entity);
   r.activity = get(m.activity);
   r.phone = get(m.phone);
   r.contact_person = get(m.contact);
@@ -1144,6 +1150,73 @@ inline ImportedClientRow map_client_row(const std::vector<std::string>& cols, co
     }
   }
   return r;
+}
+
+inline bool parse_docx_preview_text(const std::vector<uint8_t>& zip_bytes,
+                                    std::string& text_out,
+                                    std::string& err_out) {
+  text_out.clear();
+  std::unordered_map<std::string, std::string> files;
+  if (!read_zip_entries(zip_bytes, files, err_out)) return false;
+
+  auto it = files.find("word/document.xml");
+  if (it == files.end()) {
+    err_out = "لم يتم العثور على محتوى نصي داخل ملف Word (.docx).";
+    return false;
+  }
+
+  const std::string& xml = it->second;
+  size_t pos = 0;
+  std::vector<std::string> lines;
+  while (true) {
+    size_t p1 = xml.find("<w:p>", pos);
+    size_t p2 = xml.find("<w:p ", pos);
+    size_t pstart = std::min(p1, p2);
+    if (pstart == std::string::npos) break;
+    size_t pgt = xml.find('>', pstart);
+    if (pgt == std::string::npos) break;
+    if (xml[pgt - 1] == '/') {
+      pos = pgt + 1;
+      continue;
+    }
+    size_t pend = xml.find("</w:p>", pgt + 1);
+    if (pend == std::string::npos) break;
+    std::string pbody = xml.substr(pgt + 1, pend - pgt - 1);
+    pos = pend + 6;
+
+    std::string line;
+    size_t rpos = 0;
+    while (rpos < pbody.size()) {
+      size_t lt = pbody.find('<', rpos);
+      if (lt == std::string::npos) break;
+      size_t gt = pbody.find('>', lt);
+      if (gt == std::string::npos) break;
+      std::string tag = pbody.substr(lt + 1, gt - lt - 1);
+      if (tag == "w:t" || tag.rfind("w:t ", 0) == 0) {
+        if (pbody[gt - 1] != '/') {
+          size_t tend = pbody.find("</w:t>", gt + 1);
+          if (tend != std::string::npos) {
+            line += decode_xml_entities(pbody.substr(gt + 1, tend - gt - 1));
+            rpos = tend + 6;
+            continue;
+          }
+        }
+      } else if (tag.rfind("w:tab", 0) == 0) {
+        line.push_back('\t');
+      } else if (tag.rfind("w:br", 0) == 0 || tag.rfind("w:cr", 0) == 0) {
+        line.push_back('\n');
+      }
+      rpos = gt + 1;
+    }
+    std::string trimmed = trim_copy(line);
+    if (!trimmed.empty()) lines.push_back(std::move(line));
+  }
+
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (i > 0) text_out.push_back('\n');
+    text_out += lines[i];
+  }
+  return true;
 }
 
 // ==================== STREAMING FULL-ARCHIVE ZIP BACKUP & RESTORE ====================

@@ -729,6 +729,7 @@ bool DbEngine::ensure_schema(std::string& err_out) {
       "ALTER TABLE clients ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE clients ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE clients ADD COLUMN IF NOT EXISTS tax_office TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE clients ADD COLUMN IF NOT EXISTS legal_entity TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE clients ALTER COLUMN commercial_register SET DEFAULT ''",
       "ALTER TABLE documents ADD COLUMN IF NOT EXISTS doc_date TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0",
@@ -766,6 +767,7 @@ bool DbEngine::ensure_schema(std::string& err_out) {
     exec_sql("ALTER TABLE clients ADD COLUMN address TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
     exec_sql("ALTER TABLE clients ADD COLUMN national_id TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
     exec_sql("ALTER TABLE clients ADD COLUMN tax_office TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
+    exec_sql("ALTER TABLE clients ADD COLUMN legal_entity TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN doc_date TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
@@ -803,6 +805,7 @@ bool DbEngine::ensure_schema(std::string& err_out) {
             "contact_person TEXT NOT NULL DEFAULT '',"
             "address TEXT NOT NULL DEFAULT '',"
             "tax_office TEXT NOT NULL DEFAULT '',"
+            "legal_entity TEXT NOT NULL DEFAULT '',"
             "notes TEXT NOT NULL DEFAULT '',"
             "archived INTEGER NOT NULL DEFAULT 0,"
             "is_vat INTEGER NOT NULL DEFAULT 0,"
@@ -810,8 +813,8 @@ bool DbEngine::ensure_schema(std::string& err_out) {
             "display_order INTEGER NOT NULL DEFAULT 0,"
             "created_at TEXT DEFAULT CURRENT_TIMESTAMP)", {}, &ignore_err);
           mig_ok = mig_ok && exec_sql(
-            "INSERT INTO clients__new (id, client_name, file_number, file_sub, tax_number, commercial_register, national_id, activity, phone, contact_person, address, tax_office, notes, archived, is_vat, is_withholding, display_order, created_at) "
-            "SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, ''), activity, phone, contact_person, address, COALESCE(tax_office, ''), notes, archived, is_vat, is_withholding, display_order, created_at FROM clients",
+            "INSERT INTO clients__new (id, client_name, file_number, file_sub, tax_number, commercial_register, national_id, activity, phone, contact_person, address, tax_office, legal_entity, notes, archived, is_vat, is_withholding, display_order, created_at) "
+            "SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, ''), activity, phone, contact_person, address, COALESCE(tax_office, ''), COALESCE(legal_entity, ''), notes, archived, is_vat, is_withholding, display_order, created_at FROM clients",
             {}, &ignore_err);
           mig_ok = mig_ok && exec_sql("DROP TABLE clients", {}, &ignore_err);
           mig_ok = mig_ok && exec_sql("ALTER TABLE clients__new RENAME TO clients", {}, &ignore_err);
@@ -1397,7 +1400,7 @@ JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_us
 
   std::string sql =
     "SELECT c.id, c.client_name, c.file_number, c.file_sub, c.tax_number, c.commercial_register, COALESCE(c.national_id, '') AS national_id, "
-    "c.activity, c.phone, c.contact_person, c.address, COALESCE(c.tax_office, '') AS tax_office, c.notes, c.archived, c.is_vat, c.is_withholding, c.display_order "
+    "c.activity, c.phone, c.contact_person, c.address, COALESCE(c.tax_office, '') AS tax_office, COALESCE(c.legal_entity, '') AS legal_entity, c.notes, c.archived, c.is_vat, c.is_withholding, c.display_order "
     "FROM clients c WHERE c.archived = ? ";
   if (restricted) {
     sql += "AND c.id IN (SELECT client_id FROM user_clients WHERE user_id = ?) ";
@@ -1529,6 +1532,7 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
   std::string comm = sql_compat::normalize_digits(trim_str(payload.get("commercial_register").as_string()));
   std::string nat_id = sql_compat::normalize_digits(trim_str(payload.get("national_id").as_string()));
   std::string tax_office = trim_str(payload.get("tax_office").as_string());
+  std::string legal_entity = sql_compat::normalize_legal_entity(trim_str(payload.get("legal_entity").as_string()));
 
   if (name.empty() || file_no.empty()) {
     return make_error("يرجى إدخال اسم العميل ورقم الملف.");
@@ -1540,7 +1544,7 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
 
   // File numbers may repeat across different clients; only tax_number is unique per client.
   // If tax_number already exists, attach additional file numbers as sub-files under that existing client.
-  auto same_tax = query_rows("SELECT id, client_name, file_number, file_sub, COALESCE(national_id, '') AS national_id, COALESCE(tax_office, '') AS tax_office, is_vat, is_withholding FROM clients WHERE tax_number = ? ORDER BY id ASC LIMIT 1",
+  auto same_tax = query_rows("SELECT id, client_name, file_number, file_sub, COALESCE(national_id, '') AS national_id, COALESCE(tax_office, '') AS tax_office, COALESCE(legal_entity, '') AS legal_entity, is_vat, is_withholding FROM clients WHERE tax_number = ? ORDER BY id ASC LIMIT 1",
                              {DbParam::from_text(tax)});
   if (!same_tax.empty()) {
     int64_t existing_cid = same_tax[0]["id"].as_int(0);
@@ -1557,6 +1561,9 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
     }
     if (!tax_office.empty() && same_tax[0]["tax_office"].as_string().empty()) {
       exec_sql("UPDATE clients SET tax_office = ? WHERE id = ?", {DbParam::from_text(tax_office), DbParam::from_int(existing_cid)});
+    }
+    if (!legal_entity.empty() && same_tax[0]["legal_entity"].as_string().empty()) {
+      exec_sql("UPDATE clients SET legal_entity = ? WHERE id = ?", {DbParam::from_text(legal_entity), DbParam::from_int(existing_cid)});
     }
     auto ord_rows = query_rows("SELECT COALESCE(MAX(sort_order), 0) + 1 AS nxt FROM client_files WHERE client_id = ?",
                                {DbParam::from_int(existing_cid)});
@@ -1590,13 +1597,14 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
 
   bool is_vat = payload.get("is_vat").as_bool(false);
   bool is_wh = payload.get("is_withholding").as_bool(false);
+  bool archived = payload.get("archived").as_bool(false);
   auto max_ord = query_rows("SELECT COALESCE(MAX(display_order), 0) + 1 AS nxt FROM clients");
   int64_t next_order = max_ord.empty() ? 1 : max_ord[0]["nxt"].as_int(1);
 
   std::string err;
   int64_t cid = insert_returning_id(
-    "INSERT INTO clients (client_name, file_number, file_sub, tax_number, commercial_register, national_id, activity, phone, contact_person, address, tax_office, notes, is_vat, is_withholding, display_order) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO clients (client_name, file_number, file_sub, tax_number, commercial_register, national_id, activity, phone, contact_person, address, tax_office, legal_entity, notes, archived, is_vat, is_withholding, display_order) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     {DbParam::from_text(name), DbParam::from_text(file_no), DbParam::from_text(file_sub),
      DbParam::from_text(tax), DbParam::from_text(comm), DbParam::from_text(nat_id),
      DbParam::from_text(trim_str(payload.get("activity").as_string())),
@@ -1604,7 +1612,9 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
      DbParam::from_text(trim_str(payload.get("contact_person").as_string())),
      DbParam::from_text(trim_str(payload.get("address").as_string())),
      DbParam::from_text(tax_office),
+     DbParam::from_text(legal_entity),
      DbParam::from_text(trim_str(payload.get("notes").as_string())),
+     DbParam::from_int(archived ? 1 : 0),
      DbParam::from_int(is_vat ? 1 : 0), DbParam::from_int(is_wh ? 1 : 0), DbParam::from_int(next_order)},
     &err);
   if (cid <= 0) return make_error(err.empty() ? "تعذر إضافة العميل." : err);
@@ -1686,12 +1696,13 @@ JsonValue DbEngine::update_client(int64_t client_id, const JsonValue& payload, c
   std::string tax_office = vp.tax_office
     ? trim_str(payload.get("tax_office").as_string())
     : existing_rows[0]["tax_office"].as_string();
+  std::string legal_entity = sql_compat::normalize_legal_entity(trim_str(payload.get("legal_entity").as_string()));
 
   bool is_vat = payload.get("is_vat").as_bool(false);
   bool is_wh = payload.get("is_withholding").as_bool(false);
   std::string err;
   if (!exec_sql(
-        "UPDATE clients SET client_name=?, file_number=?, file_sub=?, tax_number=?, commercial_register=?, national_id=?, activity=?, phone=?, contact_person=?, address=?, tax_office=?, notes=?, is_vat=?, is_withholding=? WHERE id=?",
+        "UPDATE clients SET client_name=?, file_number=?, file_sub=?, tax_number=?, commercial_register=?, national_id=?, activity=?, phone=?, contact_person=?, address=?, tax_office=?, legal_entity=?, notes=?, is_vat=?, is_withholding=? WHERE id=?",
         {DbParam::from_text(name), DbParam::from_text(file_no), DbParam::from_text(file_sub),
          DbParam::from_text(tax), DbParam::from_text(comm), DbParam::from_text(nat_id),
          DbParam::from_text(trim_str(payload.get("activity").as_string())),
@@ -1699,6 +1710,7 @@ JsonValue DbEngine::update_client(int64_t client_id, const JsonValue& payload, c
          DbParam::from_text(trim_str(payload.get("contact_person").as_string())),
          DbParam::from_text(address),
          DbParam::from_text(tax_office),
+         DbParam::from_text(legal_entity),
          DbParam::from_text(trim_str(payload.get("notes").as_string())),
          DbParam::from_int(is_vat ? 1 : 0), DbParam::from_int(is_wh ? 1 : 0),
          DbParam::from_int(client_id)}, &err)) {
@@ -1755,6 +1767,50 @@ JsonValue DbEngine::delete_client(int64_t client_id, const std::string& actor_us
   log_action(actor_username, "حذف عميل", cl[0]["client_name"].as_string() + " (" + cl[0]["file_number"].as_string() + ")");
   bump_sync();
   return make_ok();
+}
+
+JsonValue DbEngine::delete_clients_without_documents(int archived_filter, const std::string& actor_username) {
+  if (!is_admin_user(actor_username)) {
+    return make_error("حذف العملاء دفعة واحدة متاح للمدير العام فقط.");
+  }
+
+  std::string where_clause = "WHERE NOT EXISTS (SELECT 1 FROM documents d WHERE d.client_id = clients.id) ";
+  std::string keep_where = "WHERE EXISTS (SELECT 1 FROM documents d WHERE d.client_id = clients.id) ";
+  std::vector<DbParam> params;
+  if (archived_filter == 0 || archived_filter == 1) {
+    where_clause += "AND archived = ? ";
+    keep_where += "AND archived = ? ";
+    params.push_back(DbParam::from_int(archived_filter));
+  }
+
+  auto to_del = query_rows("SELECT id FROM clients " + where_clause, params);
+  auto kept_rows = query_rows("SELECT COUNT(*) AS cnt FROM clients " + keep_where, params);
+  int64_t kept_count = kept_rows.empty() ? 0 : kept_rows[0]["cnt"].as_int(0);
+
+  if (to_del.empty()) {
+    JsonValue res = make_ok();
+    res["deleted"] = static_cast<int64_t>(0);
+    res["kept_with_docs"] = kept_count;
+    return res;
+  }
+
+  std::string err;
+  bool in_tx = begin_tx();
+  if (!exec_sql("DELETE FROM clients " + where_clause, params, &err)) {
+    if (in_tx) rollback_tx();
+    return make_error(err.empty() ? "تعذر حذف العملاء الفارغين." : err);
+  }
+  if (in_tx) commit_tx();
+
+  int64_t deleted_cnt = static_cast<int64_t>(to_del.size());
+  log_action(actor_username, "حذف العملاء بدون مستندات",
+             "تم حذف " + std::to_string(deleted_cnt) + " عميل بدون مستندات");
+  bump_sync();
+
+  JsonValue res = make_ok();
+  res["deleted"] = deleted_cnt;
+  res["kept_with_docs"] = kept_count;
+  return res;
 }
 
 JsonValue DbEngine::save_clients_order(const JsonValue& ordered_ids) {
@@ -3261,7 +3317,7 @@ JsonValue DbEngine::export_clients_csv(const std::string& dest_csv_path, const s
       uid = urows[0]["id"].as_int(0);
     }
   }
-  std::string csql = "SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, '') AS national_id, address, COALESCE(tax_office, '') AS tax_office, activity, phone, contact_person, notes FROM clients ";
+  std::string csql = "SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, '') AS national_id, address, COALESCE(tax_office, '') AS tax_office, COALESCE(legal_entity, '') AS legal_entity, activity, phone, contact_person, notes FROM clients ";
   std::vector<DbParam> cparams;
   if (restricted) {
     csql += "WHERE id IN (SELECT client_id FROM user_clients WHERE user_id = ?) ";
@@ -3273,7 +3329,7 @@ JsonValue DbEngine::export_clients_csv(const std::string& dest_csv_path, const s
   auto by_client = load_portals_by_client_map(portal_rows);
 
   std::string out = "\xEF\xBB\xBF"; // UTF-8 BOM for Excel Arabic support
-  out += "اسم العميل,رقم الملف,فرعي,رقم التسجيل,رقم السجل,الرقم القومي,العنوان,المأمورية التابع لها,النشاط,رقم التليفون,المسؤول,ملاحظات,"
+  out += "اسم العميل,رقم الملف,فرعي,رقم التسجيل,رقم السجل,الرقم القومي,العنوان,المأمورية التابع لها,الكيان القانوني,النشاط,رقم التليفون,المسؤول,ملاحظات,"
          "اسم مستخدم الضرائب العامة,كلمة سر الضرائب العامة,بريد الضرائب العامة,كلمة سر بريد الضرائب العامة,"
          "اسم مستخدم الساب,كلمة سر الساب,بريد الساب,كلمة سر بريد الساب,"
          "اسم مستخدم الفاتورة الإلكترونية,كلمة سر الفاتورة الإلكترونية,بريد الفاتورة الإلكترونية,كلمة سر بريد الفاتورة الإلكترونية\r\n";
@@ -3299,6 +3355,7 @@ JsonValue DbEngine::export_clients_csv(const std::string& dest_csv_path, const s
            csv_escape(r.at("national_id").as_string()) + "," +
            csv_escape(r.at("address").as_string()) + "," +
            csv_escape(r.at("tax_office").as_string()) + "," +
+           csv_escape(sql_compat::legal_entity_code(r.at("legal_entity").as_string())) + "," +
            csv_escape(r.at("activity").as_string()) + "," +
            csv_escape(r.at("phone").as_string()) + "," +
            csv_escape(r.at("contact_person").as_string()) + "," +
@@ -3341,7 +3398,7 @@ JsonValue DbEngine::export_clients_xlsx(const std::string& dest_xlsx_path, const
       uid = urows[0]["id"].as_int(0);
     }
   }
-  std::string csql = "SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, '') AS national_id, address, COALESCE(tax_office, '') AS tax_office, activity, phone, contact_person, notes FROM clients ";
+  std::string csql = "SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, '') AS national_id, address, COALESCE(tax_office, '') AS tax_office, COALESCE(legal_entity, '') AS legal_entity, activity, phone, contact_person, notes FROM clients ";
   std::vector<DbParam> cparams;
   if (restricted) {
     csql += "WHERE id IN (SELECT client_id FROM user_clients WHERE user_id = ?) ";
@@ -3366,6 +3423,7 @@ JsonValue DbEngine::export_clients_xlsx(const std::string& dest_xlsx_path, const
     item.national_id = r.at("national_id").as_string();
     item.address = r.at("address").as_string();
     item.tax_office = r.at("tax_office").as_string();
+    item.legal_entity = sql_compat::legal_entity_code(r.at("legal_entity").as_string());
     item.activity = r.at("activity").as_string();
     item.phone = r.at("phone").as_string();
     item.contact_person = r.at("contact_person").as_string();
@@ -3386,7 +3444,7 @@ JsonValue DbEngine::export_clients_xlsx(const std::string& dest_xlsx_path, const
   return make_ok();
 }
 
-JsonValue DbEngine::import_clients_sheet(const std::string& file_path, const std::string& actor_username) {
+JsonValue DbEngine::import_clients_sheet(const std::string& file_path, const std::string& actor_username, bool default_archived) {
   std::string ext = to_lower_ascii(p8(u8p(file_path).extension()));
   std::vector<std::vector<std::string>> raw_rows;
 
@@ -3441,10 +3499,12 @@ JsonValue DbEngine::import_clients_sheet(const std::string& file_path, const std
       payload["national_id"] = mapped.national_id;
       payload["address"] = mapped.address;
       payload["tax_office"] = mapped.tax_office;
+      payload["legal_entity"] = sql_compat::normalize_legal_entity(mapped.legal_entity);
       payload["activity"] = mapped.activity;
       payload["phone"] = mapped.phone;
       payload["contact_person"] = mapped.contact_person;
       payload["notes"] = mapped.notes;
+      payload["archived"] = default_archived;
 
       JsonValue r = add_client(payload, actor_username);
       if (r.get("ok").as_bool(false)) {
@@ -3477,7 +3537,9 @@ JsonValue DbEngine::import_clients_sheet(const std::string& file_path, const std
   }
 
   if (added > 0 || merged > 0) {
-    log_action(actor_username, "استيراد شيت عملاء", "إضافة " + std::to_string(added) + " عميل + دمج " + std::to_string(merged) + " ملف فرعي");
+    log_action(actor_username, "استيراد شيت عملاء",
+               std::string(default_archived ? "[حفظ] " : "[نشطون] ") +
+               "إضافة " + std::to_string(added) + " عميل + دمج " + std::to_string(merged) + " ملف فرعي");
     bump_sync();
   }
 
@@ -3485,12 +3547,13 @@ JsonValue DbEngine::import_clients_sheet(const std::string& file_path, const std
   res["added"] = static_cast<int64_t>(added);
   res["merged"] = static_cast<int64_t>(merged);
   res["skipped"] = static_cast<int64_t>(skipped);
+  res["archived"] = default_archived;
   res["errors"] = errs;
   return res;
 }
 
-JsonValue DbEngine::import_clients_csv(const std::string& csv_path, const std::string& actor_username) {
-  return import_clients_sheet(csv_path, actor_username);
+JsonValue DbEngine::import_clients_csv(const std::string& csv_path, const std::string& actor_username, bool default_archived) {
+  return import_clients_sheet(csv_path, actor_username, default_archived);
 }
 
 } // namespace clienix::db

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cctype>
 #include <regex>
 #include <string>
@@ -60,6 +61,58 @@ inline bool validate_tax_number(const std::string& raw, std::string& normalized_
   normalized_out = cleaned;
   err_out.clear();
   return true;
+}
+
+inline const std::array<const char*, 9>& legal_entity_labels() {
+  static const std::array<const char*, 9> kLabels = {
+    "فردي",
+    "توصية بسيطة",
+    "تضامن",
+    "شركة واقع",
+    "واقع ورثة",
+    "ذات مسؤولية محدودة",
+    "شخص واحد",
+    "توصية بالأسهم",
+    "مساهمة"
+  };
+  return kLabels;
+}
+
+inline std::string normalize_legal_entity(const std::string& raw) {
+  std::string s = normalize_digits(raw);
+  size_t a = 0;
+  while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+  size_t b = s.size();
+  while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+  s = s.substr(a, b - a);
+  if (s.empty()) return "";
+
+  const auto& labels = legal_entity_labels();
+  // Pure number 1..9 or "1 - فردي" / "1. فردي"
+  if (s[0] >= '1' && s[0] <= '9') {
+    bool is_pure_code = (s.size() == 1);
+    if (!is_pure_code && (s[1] == '.' || s[1] == '-' || s[1] == ')' || std::isspace(static_cast<unsigned char>(s[1])))) {
+      is_pure_code = true;
+    }
+    if (is_pure_code) {
+      int idx = s[0] - '1';
+      return labels[static_cast<size_t>(idx)];
+    }
+  }
+  for (const char* lbl : labels) {
+    if (s == lbl) return lbl;
+  }
+  return s;
+}
+
+inline std::string legal_entity_code(const std::string& raw) {
+  std::string norm = normalize_legal_entity(raw);
+  if (norm.empty()) return "";
+  const auto& labels = legal_entity_labels();
+  for (size_t i = 0; i < labels.size(); ++i) {
+    if (norm == labels[i]) return std::to_string(i + 1);
+  }
+  return raw;
 }
 
 inline std::string safe_fs_name(const std::string& text) {
@@ -176,6 +229,7 @@ inline std::vector<std::string> sqlite_schema_statements() {
     "contact_person TEXT NOT NULL DEFAULT '',"
     "address TEXT NOT NULL DEFAULT '',"
     "tax_office TEXT NOT NULL DEFAULT '',"
+    "legal_entity TEXT NOT NULL DEFAULT '',"
     "notes TEXT NOT NULL DEFAULT '',"
     "archived INTEGER NOT NULL DEFAULT 0,"
     "is_vat INTEGER NOT NULL DEFAULT 0,"

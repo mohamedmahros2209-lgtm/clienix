@@ -8,9 +8,11 @@
 #include <commdlg.h>
 #include <dwmapi.h>
 #include <objbase.h>
+#include <objidl.h>
 #include <shellapi.h>
 #include <winspool.h>
 #include <shlobj.h>
+#include <gdiplus.h>
 #include <wrl.h>
 #include <WebView2.h>
 
@@ -18,7 +20,9 @@
 #include "json.hpp"
 #include "license.hpp"
 #include "updater.hpp"
+#include "xlsx_compat.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
@@ -31,6 +35,7 @@
 #include <queue>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #pragma comment(lib, "dwmapi.lib")
@@ -40,6 +45,7 @@
 #pragma comment(lib, "winspool.lib")
 #pragma comment(lib, "crypt32.lib")
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "gdiplus.lib")
 
 namespace fs = std::filesystem;
 using Microsoft::WRL::Callback;
@@ -89,7 +95,22 @@ struct PendingShellOp {
   std::string method;
   std::string abs_path;
   std::string printer;
+  std::string duplex;
+  std::string orientation;
+  std::string paper_size;
+  std::string stamp_text;
 };
+
+std::string build_mandatory_print_stamp_utf8(const std::string& actor) {
+  std::time_t now = std::time(nullptr);
+  std::tm t{};
+  localtime_s(&t, &now);
+  char dt[64]{};
+  std::snprintf(dt, sizeof(dt), "%02d / %02d / %04d  |  %02d:%02d",
+                t.tm_mday, t.tm_mon + 1, t.tm_year + 1900, t.tm_hour, t.tm_min);
+  std::string u = actor.empty() ? "مستخدم" : actor;
+  return "طبع بواسطة: " + u + "  |  " + std::string(dt);
+}
 
 std::wstring utf8_to_wide(const std::string& s) {
   if (s.empty()) return L"";
@@ -288,10 +309,14 @@ clienix::JsonValue list_printers_json() {
 
 struct AppState {
   HWND hwnd = nullptr;
+  ComPtr<ICoreWebView2Environment> webview_env;
   ComPtr<ICoreWebView2Controller> controller;
   ComPtr<ICoreWebView2> webview;
   clienix::db::DbEngine db;
   bool web_ready = false;
+
+  std::mutex devmode_mu;
+  std::unordered_map<std::string, std::vector<uint8_t>> printer_devmodes;
 
   std::mutex user_mu;
   std::string active_user;
@@ -430,6 +455,326 @@ struct AppState {
   }
 };
 
+std::string resolve_target_printer_utf8(const std::string& requested) {
+  if (!requested.empty()) return requested;
+  wchar_t def[512]{};
+  DWORD len = 512;
+  if (GetDefaultPrinterW(def, &len)) return wide_to_utf8(def);
+  return "";
+}
+
+void apply_print_opts_to_devmode(DEVMODEW* dm,
+                                 const std::string& duplex,
+                                 const std::string& orientation,
+                                 const std::string& paper_size) {
+  if (!dm) return;
+  if (duplex == "simplex") {
+    dm->dmFields |= DM_DUPLEX;
+    dm->dmDuplex = DMDUP_SIMPLEX;
+  } else if (duplex == "duplex_long") {
+    dm->dmFields |= DM_DUPLEX;
+    dm->dmDuplex = DMDUP_VERTICAL;
+  } else if (duplex == "duplex_short") {
+    dm->dmFields |= DM_DUPLEX;
+    dm->dmDuplex = DMDUP_HORIZONTAL;
+  }
+  if (orientation == "landscape") {
+    dm->dmFields |= DM_ORIENTATION;
+    dm->dmOrientation = DMORIENT_LANDSCAPE;
+  } else if (orientation == "portrait") {
+    dm->dmFields |= DM_ORIENTATION;
+    dm->dmOrientation = DMORIENT_PORTRAIT;
+  }
+  if (paper_size == "letter") {
+    dm->dmFields |= DM_PAPERSIZE;
+    dm->dmPaperSize = DMPAPER_LETTER;
+  } else if (paper_size == "a4") {
+    dm->dmFields |= DM_PAPERSIZE;
+    dm->dmPaperSize = DMPAPER_A4;
+  }
+}
+
+bool prepare_printer_devmode(AppState& state,
+                             const std::string& printer_utf8,
+                             const std::string& duplex,
+                             const std::string& orientation,
+                             const std::string& paper_size,
+                             std::vector<uint8_t>& out_dm,
+                             std::string& err_out) {
+  out_dm.clear();
+  std::wstring wprinter = utf8_to_wide(printer_utf8);
+  if (wprinter.empty()) {
+    err_out = "لا توجد طابعة محددة أو افتراضية على الجهاز.";
+    return false;
+  }
+  HANDLE hPrinter = nullptr;
+  if (!OpenPrinterW(const_cast<LPWSTR>(wprinter.c_str()), &hPrinter, nullptr) || !hPrinter) {
+    err_out = "تعذر الاتصال بالطابعة: " + printer_utf8;
+    return false;
+  }
+  LONG dm_bytes = DocumentPropertiesW(state.hwnd, hPrinter, const_cast<LPWSTR>(wprinter.c_str()), nullptr, nullptr, 0);
+  if (dm_bytes <= 0) {
+    ClosePrinter(hPrinter);
+    err_out = "تعذر قراءة خصائص الطابعة.";
+    return false;
+  }
+  out_dm.assign(static_cast<size_t>(dm_bytes), 0);
+  bool loaded_cache = false;
+  {
+    std::lock_guard<std::mutex> lk(state.devmode_mu);
+    auto it = state.printer_devmodes.find(printer_utf8);
+    if (it != state.printer_devmodes.end() && it->second.size() == out_dm.size()) {
+      out_dm = it->second;
+      loaded_cache = true;
+    }
+  }
+  auto* dm = reinterpret_cast<DEVMODEW*>(out_dm.data());
+  if (!loaded_cache) {
+    DocumentPropertiesW(state.hwnd, hPrinter, const_cast<LPWSTR>(wprinter.c_str()), dm, nullptr, DM_OUT_BUFFER);
+  }
+  apply_print_opts_to_devmode(dm, duplex, orientation, paper_size);
+  DocumentPropertiesW(state.hwnd, hPrinter, const_cast<LPWSTR>(wprinter.c_str()), dm, dm, DM_IN_BUFFER | DM_OUT_BUFFER);
+  ClosePrinter(hPrinter);
+  return true;
+}
+
+bool configure_wv2_print_settings(AppState& state,
+                                  const std::string& printer_utf8,
+                                  const std::string& duplex,
+                                  const std::string& orientation,
+                                  const std::string& paper_size,
+                                  const std::string& footer_stamp_utf8,
+                                  ComPtr<ICoreWebView2PrintSettings>& out_settings) {
+  out_settings.Reset();
+  ComPtr<ICoreWebView2Environment6> env6;
+  if (!state.webview_env || FAILED(state.webview_env.As(&env6)) || !env6) return false;
+  if (FAILED(env6->CreatePrintSettings(&out_settings)) || !out_settings) return false;
+
+  if (orientation == "landscape") {
+    out_settings->put_Orientation(COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE);
+  } else {
+    out_settings->put_Orientation(COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT);
+  }
+
+  if (paper_size == "letter") {
+    out_settings->put_PageWidth(8.5);
+    out_settings->put_PageHeight(11.0);
+  } else {
+    out_settings->put_PageWidth(8.2677);
+    out_settings->put_PageHeight(11.6929);
+  }
+
+  if (!footer_stamp_utf8.empty()) {
+    out_settings->put_ShouldPrintHeaderAndFooter(TRUE);
+    out_settings->put_HeaderTitle(L" ");
+    out_settings->put_FooterUri(utf8_to_wide(footer_stamp_utf8).c_str());
+  } else {
+    out_settings->put_ShouldPrintHeaderAndFooter(FALSE);
+  }
+
+  ComPtr<ICoreWebView2PrintSettings2> ps2;
+  if (SUCCEEDED(out_settings.As(&ps2)) && ps2) {
+    if (!printer_utf8.empty()) {
+      ps2->put_PrinterName(utf8_to_wide(printer_utf8).c_str());
+    }
+    if (duplex == "duplex_long") {
+      ps2->put_Duplex(COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_LONG_EDGE);
+    } else if (duplex == "duplex_short") {
+      ps2->put_Duplex(COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_SHORT_EDGE);
+    } else {
+      ps2->put_Duplex(COREWEBVIEW2_PRINT_DUPLEX_ONE_SIDED);
+    }
+  }
+  return true;
+}
+
+bool print_image_with_stamp_gdiplus(AppState& state,
+                                    const std::wstring& image_path,
+                                    const std::string& printer_utf8,
+                                    const std::string& duplex,
+                                    const std::string& orientation,
+                                    const std::string& paper_size,
+                                    const std::string& stamp_utf8,
+                                    std::string& err_out) {
+  std::vector<uint8_t> dm_buf;
+  if (!prepare_printer_devmode(state, printer_utf8, duplex, orientation, paper_size, dm_buf, err_out)) {
+    return false;
+  }
+  const auto* dm = reinterpret_cast<const DEVMODEW*>(dm_buf.data());
+  std::wstring wprinter = utf8_to_wide(printer_utf8);
+  HDC hdc = CreateDCW(L"WINSPOOL", wprinter.c_str(), nullptr, dm);
+  if (!hdc) {
+    err_out = "تعذر فتح سياق الطباعة للطابعة المحددة.";
+    return false;
+  }
+
+  bool ok = false;
+  {
+    Gdiplus::Image img(image_path.c_str());
+    if (img.GetLastStatus() != Gdiplus::Ok || img.GetWidth() == 0 || img.GetHeight() == 0) {
+      DeleteDC(hdc);
+      err_out = "تعذر قراءة ملف الصورة للطباعة.";
+      return false;
+    }
+
+    DOCINFOW di{};
+    di.cbSize = sizeof(di);
+    di.lpszDocName = L"CLIENIX Document";
+    if (StartDocW(hdc, &di) > 0) {
+      if (StartPage(hdc) > 0) {
+        int page_w = GetDeviceCaps(hdc, HORZRES);
+        int page_h = GetDeviceCaps(hdc, VERTRES);
+        int dpi_y = std::max(96, GetDeviceCaps(hdc, LOGPIXELSY));
+        int dpi_x = std::max(96, GetDeviceCaps(hdc, LOGPIXELSX));
+        int pad_x = std::max(24, dpi_x / 4);
+        int stamp_reserve = std::max(60, dpi_y / 2);
+
+        int avail_w = std::max(100, page_w - pad_x * 2);
+        int avail_h = std::max(100, page_h - pad_x - stamp_reserve);
+        double img_w = static_cast<double>(img.GetWidth());
+        double img_h = static_cast<double>(img.GetHeight());
+        double scale = std::min(static_cast<double>(avail_w) / img_w, static_cast<double>(avail_h) / img_h);
+        int draw_w = std::max(1, static_cast<int>(img_w * scale));
+        int draw_h = std::max(1, static_cast<int>(img_h * scale));
+        int draw_x = (page_w - draw_w) / 2;
+        int draw_y = std::max(pad_x / 2, (page_h - stamp_reserve - draw_h) / 2);
+
+        {
+          Gdiplus::Graphics g(hdc);
+          g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+          g.DrawImage(&img, draw_x, draw_y, draw_w, draw_h);
+        }
+
+        // Draw mandatory bottom-left footer stamp cleanly onto printed page
+        std::wstring wstamp = utf8_to_wide(stamp_utf8);
+        int font_h = std::max(18, static_cast<int>((9.0 * dpi_y) / 72.0));
+        HFONT stamp_font = CreateFontW(-font_h, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                       CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        HFONT old_font = static_cast<HFONT>(SelectObject(hdc, stamp_font));
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(30, 41, 59));
+        RECT stamp_rc{pad_x, page_h - stamp_reserve, page_w - pad_x, page_h - std::max(12, dpi_y / 8)};
+        DrawTextW(hdc, wstamp.c_str(), -1, &stamp_rc, DT_LEFT | DT_BOTTOM | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(hdc, old_font);
+        DeleteObject(stamp_font);
+
+        EndPage(hdc);
+        ok = true;
+      }
+      EndDoc(hdc);
+    } else {
+      err_out = "فشل بدء مستند الطباعة على الطابعة.";
+    }
+  }
+  DeleteDC(hdc);
+  return ok;
+}
+
+void print_pdf_offscreen_webview(AppState& state,
+                                 const PendingShellOp& op,
+                                 const std::string& printer_utf8,
+                                 const std::string& stamp_utf8) {
+  auto reply_err = [&state, id = op.id](const std::string& msg) {
+    clienix::JsonValue reply = clienix::JsonValue::object();
+    reply["id"] = id;
+    reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"error", msg}});
+    state.post_json_ui(reply);
+  };
+  auto reply_ok = [&state, id = op.id]() {
+    clienix::JsonValue reply = clienix::JsonValue::object();
+    reply["id"] = id;
+    reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", true}});
+    state.post_json_ui(reply);
+  };
+
+  if (!state.webview_env || !state.hwnd) {
+    // Fallback to ShellExecuteW if WebView2 environment unavailable
+    std::wstring wpath = utf8_to_wide(op.abs_path);
+    std::wstring params = L"\"" + utf8_to_wide(printer_utf8) + L"\"";
+    HINSTANCE rc = printer_utf8.empty()
+      ? ShellExecuteW(state.hwnd, L"print", wpath.c_str(), nullptr, nullptr, SW_HIDE)
+      : ShellExecuteW(state.hwnd, L"printto", wpath.c_str(), params.c_str(), nullptr, SW_HIDE);
+    if (reinterpret_cast<INT_PTR>(rc) > 32) reply_ok();
+    else reply_err("تعذرت طباعة ملف PDF.");
+    return;
+  }
+
+  std::string url_path = op.abs_path;
+  for (char& ch : url_path) {
+    if (ch == '\\') ch = '/';
+  }
+  std::wstring file_url = L"file:///" + utf8_to_wide(url_path);
+
+  auto op_copy = std::make_shared<PendingShellOp>(op);
+  state.webview_env->CreateCoreWebView2Controller(
+    state.hwnd,
+    Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+      [&state, op_copy, printer_utf8, stamp_utf8, file_url, reply_err, reply_ok](HRESULT hr, ICoreWebView2Controller* raw_ctrl) -> HRESULT {
+        if (FAILED(hr) || !raw_ctrl) {
+          reply_err("تعذر تهيئة طباعة ملف PDF.");
+          return S_OK;
+        }
+        auto ctrl_holder = std::make_shared<ComPtr<ICoreWebView2Controller>>(raw_ctrl);
+        (*ctrl_holder)->put_IsVisible(FALSE);
+        RECT rc{0, 0, 794, 1123};
+        (*ctrl_holder)->put_Bounds(rc);
+
+        ComPtr<ICoreWebView2> wv;
+        (*ctrl_holder)->get_CoreWebView2(&wv);
+        if (!wv) {
+          (*ctrl_holder)->Close();
+          reply_err("تعذر تهيئة عرض ملف PDF للطباعة.");
+          return S_OK;
+        }
+
+        auto printed_once = std::make_shared<bool>(false);
+        wv->add_NavigationCompleted(
+          Callback<ICoreWebView2NavigationCompletedEventHandler>(
+            [&state, ctrl_holder, wv, op_copy, printer_utf8, stamp_utf8, printed_once, reply_err, reply_ok](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* nav_args) -> HRESULT {
+              if (*printed_once) return S_OK;
+              *printed_once = true;
+              BOOL nav_ok = TRUE;
+              if (nav_args) nav_args->get_IsSuccess(&nav_ok);
+              if (!nav_ok) {
+                (*ctrl_holder)->Close();
+                reply_err("تعذر تحميل ملف PDF للطباعة.");
+                return S_OK;
+              }
+              ComPtr<ICoreWebView2_16> wv16;
+              ComPtr<ICoreWebView2PrintSettings> psettings;
+              if (FAILED(wv.As(&wv16)) || !wv16 ||
+                  !configure_wv2_print_settings(state, printer_utf8, op_copy->duplex, op_copy->orientation, op_copy->paper_size, stamp_utf8, psettings)) {
+                (*ctrl_holder)->Close();
+                reply_err("يتطلب طباعة PDF بالخصائص تحديث Microsoft Edge WebView2.");
+                return S_OK;
+              }
+              HRESULT phr = wv16->Print(
+                psettings.Get(),
+                Callback<ICoreWebView2PrintCompletedHandler>(
+                  [ctrl_holder, reply_err, reply_ok](HRESULT print_hr, COREWEBVIEW2_PRINT_STATUS status) -> HRESULT {
+                    (*ctrl_holder)->Close();
+                    if (SUCCEEDED(print_hr) && status == COREWEBVIEW2_PRINT_STATUS_SUCCEEDED) {
+                      reply_ok();
+                    } else if (status == COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE) {
+                      reply_err("الطابعة المحددة غير متاحة حاليًا.");
+                    } else {
+                      reply_err("تعذرت طباعة ملف PDF على الطابعة المحددة.");
+                    }
+                    return S_OK;
+                  }).Get());
+              if (FAILED(phr)) {
+                (*ctrl_holder)->Close();
+                reply_err("فشل إرسال ملف PDF إلى الطابعة.");
+              }
+              return S_OK;
+            }).Get(), nullptr);
+
+        wv->Navigate(file_url.c_str());
+        return S_OK;
+      }).Get());
+}
+
 void trigger_background_update_check(AppState* state, const std::string& rpc_id = "");
 
 clienix::JsonValue dispatch_bg_rpc(AppState& state,
@@ -512,6 +857,10 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
   if (method == "update_client") return state.db.update_client(p.get("client_id").as_int(), p, actor);
   if (method == "set_client_archived") return state.db.set_client_archived(p.get("client_id").as_int(), p.get("archived").as_bool(), actor);
   if (method == "delete_client") return state.db.delete_client(p.get("client_id").as_int(), actor);
+  if (method == "delete_empty_clients") {
+    int arch = p.contains("archived") ? (p.get("archived").as_bool(false) ? 1 : 0) : -1;
+    return state.db.delete_clients_without_documents(arch, actor);
+  }
   if (method == "save_clients_order") return state.db.save_clients_order(p.get("ids"));
   if (method == "add_client_file") return state.db.add_client_file(p.get("client_id").as_int(), p, actor);
   if (method == "toggle_file_hidden") return state.db.toggle_client_file_hidden(p.get("file_id").as_int(), p.get("hidden").as_bool(), actor);
@@ -571,6 +920,8 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
     else if (ext == ".webp") { kind = "image"; mime = "image/webp"; }
     else if (ext == ".svg") { kind = "image"; mime = "image/svg+xml"; }
     else if (ext == ".pdf") { kind = "pdf"; mime = "application/pdf"; }
+    else if (ext == ".xlsx") { kind = "table"; mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"; }
+    else if (ext == ".docx") { kind = "text"; mime = "text/plain;charset=utf-8"; }
     else if (ext == ".txt" || ext == ".csv" || ext == ".log" || ext == ".json" || ext == ".xml") {
       kind = "text";
       mime = "text/plain;charset=utf-8";
@@ -584,22 +935,77 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
     out["filename"] = fname;
     out["size_bytes"] = static_cast<int64_t>(sz);
 
+    auto read_file_bytes = [&](std::vector<uint8_t>& buf) -> bool {
+      HANDLE hf = CreateFileW(fp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (hf == INVALID_HANDLE_VALUE) return false;
+      buf.assign(static_cast<size_t>(sz), 0);
+      DWORD rd = 0;
+      if (sz > 0) ReadFile(hf, buf.data(), static_cast<DWORD>(sz), &rd, nullptr);
+      CloseHandle(hf);
+      buf.resize(rd);
+      return true;
+    };
+
+    if (ext == ".docx") {
+      if (sz > 15ULL * 1024ULL * 1024ULL) {
+        out["kind"] = "external";
+        out["note"] = "ملف Word كبير جدًا للمعاينة المباشرة.";
+        return out;
+      }
+      std::vector<uint8_t> bytes;
+      if (!read_file_bytes(bytes)) {
+        return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة ملف Word."}});
+      }
+      std::string txt, docx_err;
+      if (xlsx_compat::parse_docx_preview_text(bytes, txt, docx_err)) {
+        out["text"] = txt;
+      } else {
+        out["kind"] = "external";
+        out["note"] = docx_err.empty() ? "تعذرت قراءة محتوى ملف Word داخل البرنامج." : docx_err;
+      }
+      return out;
+    }
+
+    if (ext == ".xlsx") {
+      if (sz > 15ULL * 1024ULL * 1024ULL) {
+        out["kind"] = "external";
+        out["note"] = "ملف Excel كبير جدًا للمعاينة المباشرة.";
+        return out;
+      }
+      std::vector<uint8_t> bytes;
+      if (!read_file_bytes(bytes)) {
+        return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة ملف Excel."}});
+      }
+      std::vector<std::vector<std::string>> rows;
+      std::string xerr;
+      if (!xlsx_compat::parse_xlsx_bytes(bytes, rows, xerr)) {
+        out["kind"] = "external";
+        out["note"] = xerr.empty() ? "تعذرت قراءة جدول Excel." : xerr;
+        return out;
+      }
+      JsonValue arr = JsonValue::array();
+      const size_t cap = std::min<size_t>(rows.size(), 500);
+      for (size_t ri = 0; ri < cap; ++ri) {
+        JsonValue rarr = JsonValue::array();
+        for (const auto& cell : rows[ri]) rarr.as_array_mut().push_back(JsonValue(cell));
+        arr.as_array_mut().push_back(std::move(rarr));
+      }
+      out["rows"] = arr;
+      out["total_rows"] = static_cast<int64_t>(rows.size());
+      return out;
+    }
+
     if (kind == "text") {
       if (sz > 1024ULL * 1024ULL) {
         out["kind"] = "external";
         out["note"] = "الملف النصي كبير جدًا للمعاينة المباشرة.";
         return out;
       }
-      HANDLE hf = CreateFileW(fp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-      if (hf == INVALID_HANDLE_VALUE) {
+      std::vector<uint8_t> bytes;
+      if (!read_file_bytes(bytes)) {
         return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة الملف."}});
       }
-      std::string txt(static_cast<size_t>(sz), '\0');
-      DWORD rd = 0;
-      if (sz > 0) ReadFile(hf, txt.data(), static_cast<DWORD>(sz), &rd, nullptr);
-      CloseHandle(hf);
-      txt.resize(rd);
-      out["text"] = txt;
+      out["text"] = std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
       return out;
     }
 
@@ -609,15 +1015,10 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
         out["note"] = "حجم الملف أكبر من 20 ميجابايت — يمكنك فتحه أو طباعته مباشرة.";
         return out;
       }
-      HANDLE hf = CreateFileW(fp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-      if (hf == INVALID_HANDLE_VALUE) {
+      std::vector<uint8_t> bytes;
+      if (!read_file_bytes(bytes)) {
         return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة الملف."}});
       }
-      std::vector<uint8_t> bytes(static_cast<size_t>(sz));
-      DWORD rd = 0;
-      if (sz > 0) ReadFile(hf, bytes.data(), static_cast<DWORD>(sz), &rd, nullptr);
-      CloseHandle(hf);
-      bytes.resize(rd);
       out["data_b64"] = encode_base64_bytes(bytes);
       return out;
     }
@@ -665,7 +1066,7 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
   if (method == "export_clients_csv") return state.db.export_clients_csv(picked_single, actor);
   if (method == "export_clients_xlsx") return state.db.export_clients_xlsx(picked_single, actor);
   if (method == "import_clients_csv" || method == "import_clients_sheet") {
-    return state.db.import_clients_sheet(picked_single, actor);
+    return state.db.import_clients_sheet(picked_single, actor, p.get("archived").as_bool(false));
   }
   if (method == "download_clients_template") return state.db.export_clients_template_xlsx(picked_single);
 
@@ -776,26 +1177,46 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
           res = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"error", "الملف غير موجود على القرص."}});
         } else {
           std::wstring wpath = utf8_to_wide(op->abs_path);
-          HINSTANCE rc = nullptr;
-          std::string fail_msg = "تعذر فتح الملف. تأكد من وجود برنامج يفتح هذا النوع من الملفات.";
-          if (op->method == "open_document") {
-            rc = ShellExecuteW(hwnd, L"open", wpath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-          } else if (op->method == "print_document") {
-            fail_msg = "تعذرت الطباعة المباشرة لهذا النوع من الملفات. افتح الملف واطبع منه.";
-            if (op->printer.empty()) {
-              rc = ShellExecuteW(hwnd, L"print", wpath.c_str(), nullptr, nullptr, SW_HIDE);
+          std::string ext = to_lower_str(wide_to_utf8(fs::path(wpath).extension().wstring()));
+          if (op->method == "print_document") {
+            std::string printer = resolve_target_printer_utf8(op->printer);
+            std::string stamp = op->stamp_text.empty()
+              ? build_mandatory_print_stamp_utf8(state->get_active_user())
+              : op->stamp_text;
+
+            if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif" || ext == ".tif" || ext == ".tiff") {
+              std::string perr;
+              bool pok = print_image_with_stamp_gdiplus(*state, wpath, printer, op->duplex, op->orientation, op->paper_size, stamp, perr);
+              res = pok
+                ? clienix::JsonValue(clienix::JsonObject{{"ok", true}})
+                : clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"error", perr.empty() ? "تعذرت طباعة الصورة." : perr}});
+            } else if (ext == ".pdf") {
+              print_pdf_offscreen_webview(*state, *op, printer, stamp);
+              return 0;
             } else {
-              std::wstring params = L"\"" + utf8_to_wide(op->printer) + L"\"";
-              rc = ShellExecuteW(hwnd, L"printto", wpath.c_str(), params.c_str(), nullptr, SW_HIDE);
+              HINSTANCE rc = printer.empty()
+                ? ShellExecuteW(hwnd, L"print", wpath.c_str(), nullptr, nullptr, SW_HIDE)
+                : ShellExecuteW(hwnd, L"printto", wpath.c_str(), (L"\"" + utf8_to_wide(printer) + L"\"").c_str(), nullptr, SW_HIDE);
+              if (reinterpret_cast<INT_PTR>(rc) <= 32) {
+                res = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"error", "تعذرت الطباعة المباشرة لهذا النوع من الملفات. افتح الملف واطبع منه."}});
+              } else {
+                res = clienix::JsonValue(clienix::JsonObject{{"ok", true}});
+              }
             }
           } else {
-            std::wstring arg = L"/select,\"" + wpath + L"\"";
-            rc = ShellExecuteW(hwnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
-          }
-          if (reinterpret_cast<INT_PTR>(rc) <= 32) {
-            res = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"error", fail_msg}});
-          } else {
-            res = clienix::JsonValue(clienix::JsonObject{{"ok", true}});
+            HINSTANCE rc = nullptr;
+            std::string fail_msg = "تعذر فتح الملف. تأكد من وجود برنامج يفتح هذا النوع من الملفات.";
+            if (op->method == "open_document") {
+              rc = ShellExecuteW(hwnd, L"open", wpath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            } else {
+              std::wstring arg = L"/select,\"" + wpath + L"\"";
+              rc = ShellExecuteW(hwnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+            }
+            if (reinterpret_cast<INT_PTR>(rc) <= 32) {
+              res = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"error", fail_msg}});
+            } else {
+              res = clienix::JsonValue(clienix::JsonObject{{"ok", true}});
+            }
           }
         }
         clienix::JsonValue reply = clienix::JsonValue::object();
@@ -903,6 +1324,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
   }
   HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   enable_dpi_awareness_safely();
+  Gdiplus::GdiplusStartupInput gdiplus_startup_input;
+  ULONG_PTR gdiplus_token = 0;
+  Gdiplus::GdiplusStartup(&gdiplus_token, &gdiplus_startup_input, nullptr);
   append_startup_log("CLIENIX startup begin (version=" + std::string(CLIENIX_APP_VERSION) + ", com=" + format_hr_hex(com_hr) + ")");
 
   HBRUSH bg_brush = nullptr;
@@ -1034,6 +1458,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
             report_wv2_failure("CreateEnvironmentCompleted", FAILED(env_hr) ? env_hr : E_FAIL);
             return FAILED(env_hr) ? env_hr : E_FAIL;
           }
+          state.webview_env = env;
           HRESULT ctrl_req_hr = env->CreateCoreWebView2Controller(
             state.hwnd,
             Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
@@ -1247,14 +1672,131 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     if (method == "open_document" || method == "print_document" || method == "reveal_document") {
                       int64_t doc_id = p.get("doc_id").as_int();
                       std::string printer = p.get("printer").as_string();
-                      state.enqueue_bg([&state, id, method, doc_id, printer]() {
+                      std::string duplex = p.get("duplex").as_string("simplex");
+                      std::string orientation = p.get("orientation").as_string("portrait");
+                      std::string paper_size = p.get("paper_size").as_string("a4");
+                      std::string stamp_text = build_mandatory_print_stamp_utf8(state.get_active_user());
+                      state.enqueue_bg([&state, id, method, doc_id, printer, duplex, orientation, paper_size, stamp_text]() {
                         std::string abs = state.db.resolve_doc_abs_path(doc_id);
                         if (state.shutting_down.load() || !state.hwnd) return;
-                        auto* op = new PendingShellOp{id, method, std::move(abs), printer};
+                        auto* op = new PendingShellOp{id, method, std::move(abs), printer, duplex, orientation, paper_size, stamp_text};
                         if (!PostMessageW(state.hwnd, WM_CLIENIX_SHELL_OP, 0, reinterpret_cast<LPARAM>(op))) {
                           delete op;
                         }
                       });
+                      return S_OK;
+                    }
+
+                    if (method == "open_printer_properties") {
+                      std::string printer = resolve_target_printer_utf8(p.get("printer").as_string());
+                      std::string duplex = p.get("duplex").as_string("simplex");
+                      std::string orientation = p.get("orientation").as_string("portrait");
+                      std::string paper_size = p.get("paper_size").as_string("a4");
+                      clienix::JsonValue res = clienix::JsonValue::object();
+                      if (printer.empty()) {
+                        res["ok"] = false;
+                        res["error"] = "لا توجد طابعة متاحة على الجهاز.";
+                      } else {
+                        std::wstring wprinter = utf8_to_wide(printer);
+                        HANDLE hPrinter = nullptr;
+                        if (!OpenPrinterW(const_cast<LPWSTR>(wprinter.c_str()), &hPrinter, nullptr) || !hPrinter) {
+                          res["ok"] = false;
+                          res["error"] = "تعذر فتح إعدادات الطابعة المحددة.";
+                        } else {
+                          LONG dm_bytes = DocumentPropertiesW(state.hwnd, hPrinter, const_cast<LPWSTR>(wprinter.c_str()), nullptr, nullptr, 0);
+                          if (dm_bytes <= 0) {
+                            ClosePrinter(hPrinter);
+                            res["ok"] = false;
+                            res["error"] = "تعذر قراءة خصائص الطابعة.";
+                          } else {
+                            std::vector<uint8_t> dm_buf(static_cast<size_t>(dm_bytes), 0);
+                            bool loaded_cache = false;
+                            {
+                              std::lock_guard<std::mutex> lk(state.devmode_mu);
+                              auto it = state.printer_devmodes.find(printer);
+                              if (it != state.printer_devmodes.end() && it->second.size() == dm_buf.size()) {
+                                dm_buf = it->second;
+                                loaded_cache = true;
+                              }
+                            }
+                            auto* dm = reinterpret_cast<DEVMODEW*>(dm_buf.data());
+                            if (!loaded_cache) {
+                              DocumentPropertiesW(state.hwnd, hPrinter, const_cast<LPWSTR>(wprinter.c_str()), dm, nullptr, DM_OUT_BUFFER);
+                            }
+                            apply_print_opts_to_devmode(dm, duplex, orientation, paper_size);
+                            LONG dr = DocumentPropertiesW(state.hwnd, hPrinter, const_cast<LPWSTR>(wprinter.c_str()), dm, dm,
+                                                          DM_IN_BUFFER | DM_IN_PROMPT | DM_OUT_BUFFER);
+                            ClosePrinter(hPrinter);
+                            if (dr == IDOK) {
+                              {
+                                std::lock_guard<std::mutex> lk(state.devmode_mu);
+                                state.printer_devmodes[printer] = dm_buf;
+                              }
+                              std::string out_dup = "simplex";
+                              if (dm->dmDuplex == DMDUP_VERTICAL) out_dup = "duplex_long";
+                              else if (dm->dmDuplex == DMDUP_HORIZONTAL) out_dup = "duplex_short";
+                              std::string out_ori = (dm->dmOrientation == DMORIENT_LANDSCAPE) ? "landscape" : "portrait";
+                              std::string out_pap = (dm->dmPaperSize == DMPAPER_LETTER) ? "letter" : "a4";
+                              res["ok"] = true;
+                              res["accepted"] = true;
+                              res["printer"] = printer;
+                              res["duplex"] = out_dup;
+                              res["orientation"] = out_ori;
+                              res["paper_size"] = out_pap;
+                            } else {
+                              res["ok"] = true;
+                              res["accepted"] = false;
+                            }
+                          }
+                        }
+                      }
+                      clienix::JsonValue reply = clienix::JsonValue::object();
+                      reply["id"] = id;
+                      reply["result"] = res;
+                      state.post_json_ui(reply);
+                      return S_OK;
+                    }
+
+                    if (method == "print_webview_direct") {
+                      std::string printer = resolve_target_printer_utf8(p.get("printer").as_string());
+                      std::string duplex = p.get("duplex").as_string("simplex");
+                      std::string orientation = p.get("orientation").as_string("portrait");
+                      std::string paper_size = p.get("paper_size").as_string("a4");
+                      ComPtr<ICoreWebView2_16> wv16;
+                      ComPtr<ICoreWebView2PrintSettings> psettings;
+                      if (FAILED(state.webview.As(&wv16)) || !wv16 ||
+                          !configure_wv2_print_settings(state, printer, duplex, orientation, paper_size, "", psettings)) {
+                        clienix::JsonValue reply = clienix::JsonValue::object();
+                        reply["id"] = id;
+                        reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"fallback_window_print", true}});
+                        state.post_json_ui(reply);
+                        return S_OK;
+                      }
+                      HRESULT phr = wv16->Print(
+                        psettings.Get(),
+                        Callback<ICoreWebView2PrintCompletedHandler>(
+                          [&state, id](HRESULT print_hr, COREWEBVIEW2_PRINT_STATUS status) -> HRESULT {
+                            clienix::JsonValue reply = clienix::JsonValue::object();
+                            reply["id"] = id;
+                            if (SUCCEEDED(print_hr) && status == COREWEBVIEW2_PRINT_STATUS_SUCCEEDED) {
+                              reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", true}});
+                            } else {
+                              reply["result"] = clienix::JsonValue(clienix::JsonObject{
+                                {"ok", false},
+                                {"error", status == COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE
+                                  ? "الطابعة المحددة غير متاحة حاليًا."
+                                  : "تعذرت الطباعة المباشرة على الطابعة المحددة."}
+                              });
+                            }
+                            state.post_json_ui(reply);
+                            return S_OK;
+                          }).Get());
+                      if (FAILED(phr)) {
+                        clienix::JsonValue reply = clienix::JsonValue::object();
+                        reply["id"] = id;
+                        reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"fallback_window_print", true}});
+                        state.post_json_ui(reply);
+                      }
                       return S_OK;
                     }
 
@@ -1374,6 +1916,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     state.db.shutdown();
     if (bg_brush) DeleteObject(bg_brush);
     if (single_inst_mutex) CloseHandle(single_inst_mutex);
+    if (gdiplus_token) Gdiplus::GdiplusShutdown(gdiplus_token);
     CoUninitialize();
     return static_cast<int>(msg.wParam);
   } catch (const std::exception& ex) {
@@ -1395,6 +1938,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
   }
   if (bg_brush) DeleteObject(bg_brush);
   if (single_inst_mutex) CloseHandle(single_inst_mutex);
+  if (gdiplus_token) Gdiplus::GdiplusShutdown(gdiplus_token);
   CoUninitialize();
   return 1;
 }

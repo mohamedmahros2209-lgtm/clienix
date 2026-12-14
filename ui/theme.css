@@ -952,16 +952,39 @@ button, input, select, textarea {
 }
 
 .clx-sort-ind {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   margin-right: 4px;
   font-size: 10px;
   opacity: 0.42;
   vertical-align: middle;
 }
 
-.clx-th-sorted .clx-sort-ind {
+.clx-th-sorted .clx-sort-ind,
+.clx-th-sorted-secondary .clx-sort-ind {
   opacity: 1;
   color: var(--clx-cyan-strong);
+}
+
+.clx-th-sorted-secondary {
+  color: var(--clx-cyan-strong) !important;
+  background: var(--clx-cyan-soft) !important;
+}
+
+.clx-sort-prio {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 800;
+  background: var(--clx-cyan-strong);
+  color: #ffffff;
+  line-height: 1;
 }
 
 .clx-th-draggable:hover {
@@ -1007,10 +1030,12 @@ button, input, select, textarea {
 
 /* ==================== TABLES ==================== */
 .clx-table-wrap {
-  overflow-x: auto;
+  overflow: auto;
+  max-height: calc(100vh - 280px);
   border: 1px solid var(--clx-border);
   border-radius: 12px;
   background: var(--clx-surface-solid);
+  position: relative;
 }
 
 [data-theme="dark"] .clx-table-wrap {
@@ -1023,6 +1048,12 @@ button, input, select, textarea {
   font-size: 13px;
 }
 
+.clx-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+}
+
 .clx-table th {
   background: var(--clx-surface-elevated);
   color: var(--clx-ink);
@@ -1030,9 +1061,14 @@ button, input, select, textarea {
   text-align: right;
   padding: 11px 12px;
   border-bottom: 1px solid var(--clx-border);
+  box-shadow: inset 0 -1px 0 var(--clx-border);
   white-space: nowrap;
   user-select: none;
   font-variant-numeric: tabular-nums;
+}
+
+[data-theme="dark"] .clx-table th {
+  background: #132544;
 }
 
 .clx-table td {
@@ -1763,3 +1799,88 @@ button, input, select, textarea {
   margin-bottom: 12px;
 }
 
+/* ==================== IMPORT DEST, USER SPLIT SEARCH & PRINTER CONTROLS ==================== */
+.clx-import-dest-box {
+  background: var(--clx-surface-alt);
+  border: 1px solid var(--clx-border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+}
+
+.clx-import-dest-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.clx-import-dest-opt {
+  flex: 1;
+  min-width: 170px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--clx-border);
+  background: var(--clx-surface-solid);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.clx-import-dest-opt:has(input:checked) {
+  border-color: var(--clx-cyan);
+  background: var(--clx-cyan-soft);
+  color: var(--clx-cyan-strong);
+}
+
+.clx-um-search-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+
+@media (max-width: 600px) {
+  .clx-um-search-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.clx-printer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.clx-printer-row .clx-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.clx-xlsx-preview-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.clx-xlsx-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  color: #0b2247;
+}
+
+.clx-xlsx-preview-table th,
+.clx-xlsx-preview-table td {
+  border: 1px solid #cbd5e1;
+  padding: 5px 7px;
+  text-align: right;
+}
+
+.clx-xlsx-preview-table th {
+  background: #0b2247;
+  color: #ffffff;
+  font-weight: 700;
+}

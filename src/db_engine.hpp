@@ -87,6 +87,7 @@ public:
   JsonValue update_client(int64_t client_id, const JsonValue& payload, const std::string& actor_username);
   JsonValue set_client_archived(int64_t client_id, bool archived, const std::string& actor_username);
   JsonValue delete_client(int64_t client_id, const std::string& actor_username);
+  JsonValue delete_clients_without_documents(int archived_filter, const std::string& actor_username);
   JsonValue save_clients_order(const JsonValue& ordered_ids);
 
   // Multi-file numbers
@@ -151,10 +152,10 @@ public:
   JsonValue restore_backup(const std::string& backup_file, const std::string& actor_username);
   JsonValue save_backup_config(bool enabled, int interval_days, const std::string& folder, const std::string& actor_username);
   JsonValue run_auto_backup_if_due(bool force, const std::string& actor_username);
-  JsonValue import_clients_sheet(const std::string& file_path, const std::string& actor_username);
+  JsonValue import_clients_sheet(const std::string& file_path, const std::string& actor_username, bool default_archived = false);
   JsonValue export_clients_template_xlsx(const std::string& dest_xlsx_path);
   JsonValue export_clients_xlsx(const std::string& dest_xlsx_path, const std::string& actor_username = "");
-  JsonValue import_clients_csv(const std::string& csv_path, const std::string& actor_username);
+  JsonValue import_clients_csv(const std::string& csv_path, const std::string& actor_username, bool default_archived = false);
   JsonValue export_clients_csv(const std::string& dest_csv_path, const std::string& actor_username = "");
 
   std::string app_dir() const { return app_dir_; }
