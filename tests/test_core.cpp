@@ -138,13 +138,21 @@ void test_sql_compat_and_tax_validation() {
   assert(stmts.size() >= 19);
   bool found_doc_date = false;
   bool found_national_id = false;
+  bool found_user_view_perms = false;
   bool found_client_reports = false;
   bool found_reports_idx = false;
   for (const auto& s : stmts) {
     assert(s.find("idx_documents_deleted") == std::string::npos);
     assert(s.find("UNIQUE(file_number, file_sub)") == std::string::npos);
+    if (s.find("CREATE TABLE IF NOT EXISTS users") != std::string::npos &&
+        s.find("can_view_phone INTEGER NOT NULL DEFAULT 1") != std::string::npos &&
+        s.find("can_view_tax_office INTEGER NOT NULL DEFAULT 1") != std::string::npos &&
+        s.find("can_view_reports INTEGER NOT NULL DEFAULT 1") != std::string::npos) {
+      found_user_view_perms = true;
+    }
     if (s.find("CREATE TABLE IF NOT EXISTS clients") != std::string::npos &&
         s.find("national_id TEXT NOT NULL DEFAULT ''") != std::string::npos &&
+        s.find("tax_office TEXT NOT NULL DEFAULT ''") != std::string::npos &&
         s.find("commercial_register TEXT NOT NULL DEFAULT ''") != std::string::npos) {
       found_national_id = true;
     }
@@ -163,6 +171,7 @@ void test_sql_compat_and_tax_validation() {
   }
   assert(found_doc_date);
   assert(found_national_id);
+  assert(found_user_view_perms);
   assert(found_client_reports);
   assert(found_reports_idx);
   auto post_idx = sql_compat::post_migration_index_statements();
@@ -171,7 +180,7 @@ void test_sql_compat_and_tax_validation() {
 }
 
 void test_xlsx_compat() {
-  // 1. Template .xlsx roundtrip via parse_xlsx_bytes (9 client cols + 12 portal cols = 21 cols)
+  // 1. Template .xlsx roundtrip via parse_xlsx_bytes (10 client cols + 12 portal cols = 22 cols)
   auto tpl = xlsx_compat::generate_clients_template_xlsx_bytes();
   assert(tpl.size() > 200);
   assert(tpl[0] == 'P' && tpl[1] == 'K');
@@ -179,7 +188,7 @@ void test_xlsx_compat() {
   std::string err;
   assert(xlsx_compat::parse_xlsx_bytes(tpl, parsed, err));
   assert(parsed.size() == 1);
-  assert(parsed[0].size() == 21);
+  assert(parsed[0].size() == 22);
   assert(parsed[0][0] == "اسم العميل");
   assert(parsed[0][1] == "رقم الفصل (الملف)");
   assert(parsed[0][2] == "الرقم الفرعي");
@@ -187,20 +196,21 @@ void test_xlsx_compat() {
   assert(parsed[0][4] == "رقم السجل");
   assert(parsed[0][5] == "الرقم القومي");
   assert(parsed[0][6] == "العنوان");
-  assert(parsed[0][7] == "النشاط");
-  assert(parsed[0][8] == "رقم التليفون");
-  assert(parsed[0][9] == "اسم مستخدم الضرائب العامة");
-  assert(parsed[0][10] == "كلمة سر الضرائب العامة");
-  assert(parsed[0][11] == "بريد الضرائب العامة");
-  assert(parsed[0][12] == "كلمة سر بريد الضرائب العامة");
-  assert(parsed[0][13] == "اسم مستخدم الساب");
-  assert(parsed[0][14] == "كلمة سر الساب");
-  assert(parsed[0][15] == "بريد الساب");
-  assert(parsed[0][16] == "كلمة سر بريد الساب");
-  assert(parsed[0][17] == "اسم مستخدم الفاتورة الإلكترونية");
-  assert(parsed[0][18] == "كلمة سر الفاتورة الإلكترونية");
-  assert(parsed[0][19] == "بريد الفاتورة الإلكترونية");
-  assert(parsed[0][20] == "كلمة سر بريد الفاتورة الإلكترونية");
+  assert(parsed[0][7] == "المأمورية التابع لها");
+  assert(parsed[0][8] == "النشاط");
+  assert(parsed[0][9] == "رقم التليفون");
+  assert(parsed[0][10] == "اسم مستخدم الضرائب العامة");
+  assert(parsed[0][11] == "كلمة سر الضرائب العامة");
+  assert(parsed[0][12] == "بريد الضرائب العامة");
+  assert(parsed[0][13] == "كلمة سر بريد الضرائب العامة");
+  assert(parsed[0][14] == "اسم مستخدم الساب");
+  assert(parsed[0][15] == "كلمة سر الساب");
+  assert(parsed[0][16] == "بريد الساب");
+  assert(parsed[0][17] == "كلمة سر بريد الساب");
+  assert(parsed[0][18] == "اسم مستخدم الفاتورة الإلكترونية");
+  assert(parsed[0][19] == "كلمة سر الفاتورة الإلكترونية");
+  assert(parsed[0][20] == "بريد الفاتورة الإلكترونية");
+  assert(parsed[0][21] == "كلمة سر بريد الفاتورة الإلكترونية");
 
   auto col_map = xlsx_compat::detect_client_sheet_columns(parsed[0]);
   assert(col_map.has_header == true);
@@ -211,20 +221,21 @@ void test_xlsx_compat() {
   assert(col_map.comm == 4);
   assert(col_map.national_id == 5);
   assert(col_map.address == 6);
-  assert(col_map.activity == 7);
-  assert(col_map.phone == 8);
-  assert(col_map.tax_portal.user == 9);
-  assert(col_map.tax_portal.password == 10);
-  assert(col_map.tax_portal.email == 11);
-  assert(col_map.tax_portal.email_password == 12);
-  assert(col_map.sab_portal.user == 13);
-  assert(col_map.sab_portal.password == 14);
-  assert(col_map.sab_portal.email == 15);
-  assert(col_map.sab_portal.email_password == 16);
-  assert(col_map.einvoice_portal.user == 17);
-  assert(col_map.einvoice_portal.password == 18);
-  assert(col_map.einvoice_portal.email == 19);
-  assert(col_map.einvoice_portal.email_password == 20);
+  assert(col_map.tax_office == 7);
+  assert(col_map.activity == 8);
+  assert(col_map.phone == 9);
+  assert(col_map.tax_portal.user == 10);
+  assert(col_map.tax_portal.password == 11);
+  assert(col_map.tax_portal.email == 12);
+  assert(col_map.tax_portal.email_password == 13);
+  assert(col_map.sab_portal.user == 14);
+  assert(col_map.sab_portal.password == 15);
+  assert(col_map.sab_portal.email == 16);
+  assert(col_map.sab_portal.email_password == 17);
+  assert(col_map.einvoice_portal.user == 18);
+  assert(col_map.einvoice_portal.password == 19);
+  assert(col_map.einvoice_portal.email == 20);
+  assert(col_map.einvoice_portal.email_password == 21);
 
   // 2. Full client + portals export .xlsx roundtrip + XML escaping
   assert(xlsx_compat::xml_escape("A & B <C> \"D\" 'E'") == "A &amp; B &lt;C&gt; &quot;D&quot; &apos;E&apos;");
@@ -236,6 +247,7 @@ void test_xlsx_compat() {
   row1.commercial_register = "";
   row1.national_id = "29501010123456";
   row1.address = "الجيزة";
+  row1.tax_office = "مأمورية ضرائب الجيزة أول";
   row1.activity = "مقاولات";
   row1.phone = "01234567890";
   row1.contact_person = "أحمد علي";
@@ -248,22 +260,25 @@ void test_xlsx_compat() {
   std::vector<std::vector<std::string>> exp_parsed;
   assert(xlsx_compat::parse_xlsx_bytes(exp_xlsx, exp_parsed, err));
   assert(exp_parsed.size() == 2);
-  assert(exp_parsed[0].size() == 23);
+  assert(exp_parsed[0].size() == 24);
   assert(exp_parsed[0][0] == "اسم العميل");
   assert(exp_parsed[0][1] == "رقم الفصل (الملف)");
   assert(exp_parsed[0][2] == "الرقم الفرعي");
   assert(exp_parsed[0][5] == "الرقم القومي");
+  assert(exp_parsed[0][7] == "المأمورية التابع لها");
   assert(exp_parsed[1][0] == "شركة الأمل & النجاح");
   assert(exp_parsed[1][1] == "204");
   assert(exp_parsed[1][2] == "1");
   assert(exp_parsed[1][3] == "987654321");
   assert(exp_parsed[1][4] == "");
   assert(exp_parsed[1][5] == "29501010123456");
-  assert(exp_parsed[1][10] == "ملحوظة <هامة>");
+  assert(exp_parsed[1][7] == "مأمورية ضرائب الجيزة أول");
+  assert(exp_parsed[1][11] == "ملحوظة <هامة>");
 
   auto exp_map = xlsx_compat::detect_client_sheet_columns(exp_parsed[0]);
   auto exp_roundtrip = xlsx_compat::map_client_row(exp_parsed[1], exp_map);
   assert(exp_roundtrip.national_id == "29501010123456");
+  assert(exp_roundtrip.tax_office == "مأمورية ضرائب الجيزة أول");
   assert(exp_roundtrip.commercial_register.empty());
   assert(exp_roundtrip.tax_portal.portal_user == "tax_u1");
   assert(exp_roundtrip.tax_portal.portal_password == "TaxP@ss1");
@@ -275,10 +290,10 @@ void test_xlsx_compat() {
   assert(exp_roundtrip.einvoice_portal.gmail_email == "einv1@gmail.com");
   assert(exp_roundtrip.einvoice_portal.gmail_password == "EinvMail1");
 
-  // 3. CSV semicolon Arabic row + shorthand file/sub + optional commercial_register + national_id
+  // 3. CSV semicolon Arabic row + shorthand file/sub + optional commercial_register + national_id + tax_office
   std::string csv =
-    "اسم العميل;رقم الملف;رقم التسجيل;رقم السجل;الرقم القومي;العنوان;النشاط;رقم التليفون\r\n"
-    "شركة النور للتجارة;105/2;١٢٣٤٥٦٧٨٩;;٢٩٠٠١٠٢٠٣٠٤٠٥٠;القاهرة - مدينة نصر;استيراد وتصدير;01012345678\r\n";
+    "اسم العميل;رقم الملف;رقم التسجيل;رقم السجل;الرقم القومي;العنوان;المأمورية التابع لها;النشاط;رقم التليفون\r\n"
+    "شركة النور للتجارة;105/2;١٢٣٤٥٦٧٨٩;;٢٩٠٠١٠٢٠٣٠٤٠٥٠;القاهرة - مدينة نصر;مأمورية ضرائب مدينة نصر;استيراد وتصدير;01012345678\r\n";
   auto csv_rows = xlsx_compat::parse_csv_rows(csv);
   assert(csv_rows.size() == 2);
   auto cm2 = xlsx_compat::detect_client_sheet_columns(csv_rows[0]);
@@ -294,6 +309,7 @@ void test_xlsx_compat() {
   assert(mapped.national_id == "٢٩٠٠١٠٢٠٣٠٤٠٥٠");
   assert(sql_compat::normalize_digits(mapped.national_id) == "29001020304050");
   assert(mapped.address == "القاهرة - مدينة نصر");
+  assert(mapped.tax_office == "مأمورية ضرائب مدينة نصر");
   assert(mapped.activity == "استيراد وتصدير");
   assert(mapped.phone == "01012345678");
 }

@@ -718,8 +718,17 @@ bool DbEngine::ensure_schema(std::string& err_out) {
   // Lightweight migrations for existing databases BEFORE post-migration indexes
   if (is_pg()) {
     const char* pg_migs[] = {
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_phone INTEGER NOT NULL DEFAULT 1",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_national_id INTEGER NOT NULL DEFAULT 1",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_tax_number INTEGER NOT NULL DEFAULT 1",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_commercial_register INTEGER NOT NULL DEFAULT 1",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_address INTEGER NOT NULL DEFAULT 1",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_tax_office INTEGER NOT NULL DEFAULT 1",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_portals INTEGER NOT NULL DEFAULT 1",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_reports INTEGER NOT NULL DEFAULT 1",
       "ALTER TABLE clients ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE clients ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE clients ADD COLUMN IF NOT EXISTS tax_office TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE clients ALTER COLUMN commercial_register SET DEFAULT ''",
       "ALTER TABLE documents ADD COLUMN IF NOT EXISTS doc_date TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0",
@@ -746,8 +755,17 @@ bool DbEngine::ensure_schema(std::string& err_out) {
       {}, &pg_ignore);
   } else {
     std::string ignore_err;
+    exec_sql("ALTER TABLE users ADD COLUMN can_view_phone INTEGER NOT NULL DEFAULT 1", {}, &ignore_err);
+    exec_sql("ALTER TABLE users ADD COLUMN can_view_national_id INTEGER NOT NULL DEFAULT 1", {}, &ignore_err);
+    exec_sql("ALTER TABLE users ADD COLUMN can_view_tax_number INTEGER NOT NULL DEFAULT 1", {}, &ignore_err);
+    exec_sql("ALTER TABLE users ADD COLUMN can_view_commercial_register INTEGER NOT NULL DEFAULT 1", {}, &ignore_err);
+    exec_sql("ALTER TABLE users ADD COLUMN can_view_address INTEGER NOT NULL DEFAULT 1", {}, &ignore_err);
+    exec_sql("ALTER TABLE users ADD COLUMN can_view_tax_office INTEGER NOT NULL DEFAULT 1", {}, &ignore_err);
+    exec_sql("ALTER TABLE users ADD COLUMN can_view_portals INTEGER NOT NULL DEFAULT 1", {}, &ignore_err);
+    exec_sql("ALTER TABLE users ADD COLUMN can_view_reports INTEGER NOT NULL DEFAULT 1", {}, &ignore_err);
     exec_sql("ALTER TABLE clients ADD COLUMN address TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
     exec_sql("ALTER TABLE clients ADD COLUMN national_id TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
+    exec_sql("ALTER TABLE clients ADD COLUMN tax_office TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN doc_date TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0", {}, &ignore_err);
     exec_sql("ALTER TABLE documents ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''", {}, &ignore_err);
@@ -784,6 +802,7 @@ bool DbEngine::ensure_schema(std::string& err_out) {
             "phone TEXT NOT NULL DEFAULT '',"
             "contact_person TEXT NOT NULL DEFAULT '',"
             "address TEXT NOT NULL DEFAULT '',"
+            "tax_office TEXT NOT NULL DEFAULT '',"
             "notes TEXT NOT NULL DEFAULT '',"
             "archived INTEGER NOT NULL DEFAULT 0,"
             "is_vat INTEGER NOT NULL DEFAULT 0,"
@@ -791,8 +810,8 @@ bool DbEngine::ensure_schema(std::string& err_out) {
             "display_order INTEGER NOT NULL DEFAULT 0,"
             "created_at TEXT DEFAULT CURRENT_TIMESTAMP)", {}, &ignore_err);
           mig_ok = mig_ok && exec_sql(
-            "INSERT INTO clients__new (id, client_name, file_number, file_sub, tax_number, commercial_register, national_id, activity, phone, contact_person, address, notes, archived, is_vat, is_withholding, display_order, created_at) "
-            "SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, ''), activity, phone, contact_person, address, notes, archived, is_vat, is_withholding, display_order, created_at FROM clients",
+            "INSERT INTO clients__new (id, client_name, file_number, file_sub, tax_number, commercial_register, national_id, activity, phone, contact_person, address, tax_office, notes, archived, is_vat, is_withholding, display_order, created_at) "
+            "SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, ''), activity, phone, contact_person, address, COALESCE(tax_office, ''), notes, archived, is_vat, is_withholding, display_order, created_at FROM clients",
             {}, &ignore_err);
           mig_ok = mig_ok && exec_sql("DROP TABLE clients", {}, &ignore_err);
           mig_ok = mig_ok && exec_sql("ALTER TABLE clients__new RENAME TO clients", {}, &ignore_err);
@@ -908,13 +927,26 @@ bool DbEngine::is_admin_user(const std::string& actor_username) {
 bool DbEngine::has_user_permission(const std::string& actor_username, const std::string& perm_col) {
   std::string clean = trim_str(actor_username);
   if (clean.empty()) return false;
-  auto rows = query_rows("SELECT role, is_active, can_add, can_edit, can_delete, can_upload FROM users WHERE username = ?",
-                         {DbParam::from_text(clean)});
+  auto rows = query_rows(
+    "SELECT role, is_active, can_add, can_edit, can_delete, can_upload, "
+    "COALESCE(can_view_phone, 1) AS can_view_phone, "
+    "COALESCE(can_view_national_id, 1) AS can_view_national_id, "
+    "COALESCE(can_view_tax_number, 1) AS can_view_tax_number, "
+    "COALESCE(can_view_commercial_register, 1) AS can_view_commercial_register, "
+    "COALESCE(can_view_address, 1) AS can_view_address, "
+    "COALESCE(can_view_tax_office, 1) AS can_view_tax_office, "
+    "COALESCE(can_view_portals, 1) AS can_view_portals, "
+    "COALESCE(can_view_reports, 1) AS can_view_reports "
+    "FROM users WHERE username = ?",
+    {DbParam::from_text(clean)});
   if (rows.empty()) return false;
   if (rows[0]["is_active"].as_int(1) == 0) return false;
   if (rows[0]["role"].as_string() == "admin") return true;
   if (perm_col == "can_add" || perm_col == "can_edit" || perm_col == "can_delete" || perm_col == "can_upload") {
     return rows[0][perm_col].as_int(0) != 0;
+  }
+  if (perm_col.rfind("can_view_", 0) == 0 && rows[0].count(perm_col)) {
+    return rows[0][perm_col].as_int(1) != 0;
   }
   return true;
 }
@@ -1148,8 +1180,16 @@ JsonValue DbEngine::verify_user(const std::string& username, const std::string& 
     return make_error("اسم المستخدم وكلمة المرور لازم يكونوا 4 حروف على الأقل.");
   }
   auto rows = query_rows(
-    "SELECT id, username, password_hash, role, can_add, can_edit, can_delete, can_upload, client_scope, is_active, avatar_b64 "
-    "FROM users WHERE username = ?",
+    "SELECT id, username, password_hash, role, can_add, can_edit, can_delete, can_upload, client_scope, is_active, "
+    "COALESCE(can_view_phone, 1) AS can_view_phone, "
+    "COALESCE(can_view_national_id, 1) AS can_view_national_id, "
+    "COALESCE(can_view_tax_number, 1) AS can_view_tax_number, "
+    "COALESCE(can_view_commercial_register, 1) AS can_view_commercial_register, "
+    "COALESCE(can_view_address, 1) AS can_view_address, "
+    "COALESCE(can_view_tax_office, 1) AS can_view_tax_office, "
+    "COALESCE(can_view_portals, 1) AS can_view_portals, "
+    "COALESCE(can_view_reports, 1) AS can_view_reports, "
+    "avatar_b64 FROM users WHERE username = ?",
     {DbParam::from_text(u)});
   if (rows.empty()) {
     return make_error("اسم المستخدم أو كلمة المرور غير صحيحة.");
@@ -1169,29 +1209,45 @@ JsonValue DbEngine::verify_user(const std::string& username, const std::string& 
   update_user_presence(u, true);
   log_action(u, "تسجيل الدخول", "دخول من جهاز " + get_computer_name_utf8());
 
+  bool is_adm = (r.at("role").as_string() == "admin");
   JsonValue user = JsonValue::object();
   user["id"] = r.at("id");
   user["username"] = r.at("username");
   user["role"] = r.at("role");
   user["role_label"] = role_label_ar(r.at("role").as_string());
-  user["can_add"] = r.at("can_add").as_int(0) != 0;
-  user["can_edit"] = r.at("can_edit").as_int(0) != 0;
-  user["can_delete"] = r.at("can_delete").as_int(0) != 0;
-  user["can_upload"] = r.at("can_upload").as_int(0) != 0;
+  user["can_add"] = is_adm || (r.at("can_add").as_int(0) != 0);
+  user["can_edit"] = is_adm || (r.at("can_edit").as_int(0) != 0);
+  user["can_delete"] = is_adm || (r.at("can_delete").as_int(0) != 0);
+  user["can_upload"] = is_adm || (r.at("can_upload").as_int(0) != 0);
+  user["can_view_phone"] = is_adm || (r.at("can_view_phone").as_int(1) != 0);
+  user["can_view_national_id"] = is_adm || (r.at("can_view_national_id").as_int(1) != 0);
+  user["can_view_tax_number"] = is_adm || (r.at("can_view_tax_number").as_int(1) != 0);
+  user["can_view_commercial_register"] = is_adm || (r.at("can_view_commercial_register").as_int(1) != 0);
+  user["can_view_address"] = is_adm || (r.at("can_view_address").as_int(1) != 0);
+  user["can_view_tax_office"] = is_adm || (r.at("can_view_tax_office").as_int(1) != 0);
+  user["can_view_portals"] = is_adm || (r.at("can_view_portals").as_int(1) != 0);
+  user["can_view_reports"] = is_adm || (r.at("can_view_reports").as_int(1) != 0);
   user["client_scope"] = r.at("client_scope");
   user["avatar_b64"] = r.at("avatar_b64");
 
+  auto max_aud = query_rows("SELECT COALESCE(MAX(id), 0) AS mid FROM audit_log");
+  int64_t latest_aud = max_aud.empty() ? 0 : max_aud[0]["mid"].as_int(0);
+
   JsonValue res = make_ok();
   res["user"] = user;
+  res["latest_audit_id"] = latest_aud;
+  res["sync_version"] = get_sync_version();
   return res;
 }
 
 JsonValue DbEngine::check_user_status(const std::string& username) {
   auto rows = query_rows("SELECT is_active FROM users WHERE username = ?", {DbParam::from_text(username)});
+  auto max_aud = query_rows("SELECT COALESCE(MAX(id), 0) AS mid FROM audit_log");
   JsonValue res = make_ok();
   res["exists"] = !rows.empty();
   res["active"] = !rows.empty() && rows[0]["is_active"].as_int(1) != 0;
   res["sync_version"] = get_sync_version();
+  res["latest_audit_id"] = max_aud.empty() ? static_cast<int64_t>(0) : max_aud[0]["mid"].as_int(0);
   return res;
 }
 
@@ -1224,7 +1280,7 @@ int64_t DbEngine::get_or_create_folder(int64_t client_id, int64_t parent_id, int
      DbParam::from_text(name)});
 }
 
-void DbEngine::ensure_file_default_folders(int64_t client_id, int64_t file_id, bool is_primary_file) {
+void DbEngine::ensure_file_default_folders(int64_t client_id, int64_t file_id, bool is_primary_file, bool is_vat, bool is_withholding) {
   auto ensure = [&](int64_t parent_id, const std::string& name, const std::string& legacy_name) -> int64_t {
     auto find_existing = [&](const std::string& fname) -> int64_t {
       if (fname.empty()) return 0;
@@ -1251,6 +1307,8 @@ void DbEngine::ensure_file_default_folders(int64_t client_id, int64_t file_id, b
   int64_t tax_id = ensure(0, "الضرائب", "");
   if (tax_id > 0) {
     for (const char* sub : {"حصر", "فحص", "حجز", "إقرارات الضرائب العامة"}) ensure(tax_id, sub, "");
+    if (is_vat) ensure(tax_id, "ق. م", "قيمة مضافة");
+    if (is_withholding) ensure(tax_id, "خصم وتحصيل", "الخصم والتحصيل");
   }
 
   ensure(0, "الغرفة والسجل", "");
@@ -1268,28 +1326,78 @@ void DbEngine::ensure_file_default_folders(int64_t client_id, int64_t file_id, b
   }
 }
 
-void DbEngine::ensure_client_default_folders(int64_t client_id, bool /*is_vat*/, bool /*is_withholding*/) {
+void DbEngine::ensure_client_default_folders(int64_t client_id, bool is_vat, bool is_withholding) {
   auto cfs = query_rows("SELECT id, is_primary FROM client_files WHERE client_id = ? ORDER BY is_primary DESC, sort_order ASC, id ASC",
                         {DbParam::from_int(client_id)});
   if (cfs.empty()) {
-    ensure_file_default_folders(client_id, 0, true);
+    ensure_file_default_folders(client_id, 0, true, is_vat, is_withholding);
     return;
   }
   for (size_t i = 0; i < cfs.size(); ++i) {
     int64_t fid = cfs[i]["id"].as_int(0);
     bool is_prim = (cfs[i]["is_primary"].as_int(0) != 0) || (i == 0);
-    ensure_file_default_folders(client_id, fid, is_prim);
+    ensure_file_default_folders(client_id, fid, is_prim, is_vat, is_withholding);
   }
 }
 
+namespace {
+struct UserViewPerms {
+  bool phone = true;
+  bool national_id = true;
+  bool tax_number = true;
+  bool commercial_register = true;
+  bool address = true;
+  bool tax_office = true;
+  bool portals = true;
+  bool reports = true;
+};
+
+UserViewPerms resolve_view_perms(const DbRow* row) {
+  UserViewPerms vp;
+  if (!row) return vp;
+  auto role_it = row->find("role");
+  if (role_it != row->end() && role_it->second.as_string() == "admin") return vp;
+  auto flag = [&](const char* col) {
+    auto it = row->find(col);
+    return (it == row->end()) ? true : (it->second.as_int(1) != 0);
+  };
+  vp.phone = flag("can_view_phone");
+  vp.national_id = flag("can_view_national_id");
+  vp.tax_number = flag("can_view_tax_number");
+  vp.commercial_register = flag("can_view_commercial_register");
+  vp.address = flag("can_view_address");
+  vp.tax_office = flag("can_view_tax_office");
+  vp.portals = flag("can_view_portals");
+  vp.reports = flag("can_view_reports");
+  return vp;
+}
+
+void mask_client_row(DbRow& r, const UserViewPerms& vp) {
+  if (!vp.phone) r["phone"] = "";
+  if (!vp.national_id) r["national_id"] = "";
+  if (!vp.tax_number) r["tax_number"] = "";
+  if (!vp.commercial_register) r["commercial_register"] = "";
+  if (!vp.address) r["address"] = "";
+  if (!vp.tax_office) r["tax_office"] = "";
+}
+} // namespace
+
 JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_username) {
-  auto urows = query_rows("SELECT id, role, client_scope FROM users WHERE username = ?", {DbParam::from_text(actor_username)});
+  auto urows = query_rows(
+    "SELECT id, role, client_scope, "
+    "COALESCE(can_view_phone, 1) AS can_view_phone, COALESCE(can_view_national_id, 1) AS can_view_national_id, "
+    "COALESCE(can_view_tax_number, 1) AS can_view_tax_number, COALESCE(can_view_commercial_register, 1) AS can_view_commercial_register, "
+    "COALESCE(can_view_address, 1) AS can_view_address, COALESCE(can_view_tax_office, 1) AS can_view_tax_office, "
+    "COALESCE(can_view_portals, 1) AS can_view_portals, COALESCE(can_view_reports, 1) AS can_view_reports "
+    "FROM users WHERE username = ?",
+    {DbParam::from_text(actor_username)});
   bool restricted = (!urows.empty() && urows[0]["role"].as_string() != "admin" && urows[0]["client_scope"].as_string() == "selected");
   int64_t uid = urows.empty() ? 0 : urows[0]["id"].as_int(0);
+  UserViewPerms vp = resolve_view_perms(urows.empty() ? nullptr : &urows[0]);
 
   std::string sql =
     "SELECT c.id, c.client_name, c.file_number, c.file_sub, c.tax_number, c.commercial_register, COALESCE(c.national_id, '') AS national_id, "
-    "c.activity, c.phone, c.contact_person, c.address, c.notes, c.archived, c.is_vat, c.is_withholding, c.display_order "
+    "c.activity, c.phone, c.contact_person, c.address, COALESCE(c.tax_office, '') AS tax_office, c.notes, c.archived, c.is_vat, c.is_withholding, c.display_order "
     "FROM clients c WHERE c.archived = ? ";
   if (restricted) {
     sql += "AND c.id IN (SELECT client_id FROM user_clients WHERE user_id = ?) ";
@@ -1338,6 +1446,7 @@ JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_us
   JsonValue list = JsonValue::array();
   list.as_array_mut().reserve(rows.size());
   for (auto& r : rows) {
+    mask_client_row(r, vp);
     int64_t cid = r["id"].as_int(0);
     r["docs_count"] = doc_counts.count(cid) ? doc_counts[cid] : static_cast<int64_t>(0);
     r["open_reminders"] = rem_counts.count(cid) ? rem_counts[cid] : static_cast<int64_t>(0);
@@ -1367,9 +1476,22 @@ JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_us
   return res;
 }
 
-JsonValue DbEngine::get_client_details(int64_t client_id) {
+JsonValue DbEngine::get_client_details(int64_t client_id, const std::string& actor_username) {
   auto rows = query_rows("SELECT * FROM clients WHERE id = ?", {DbParam::from_int(client_id)});
   if (rows.empty()) return make_error("العميل غير موجود.");
+
+  UserViewPerms vp;
+  if (!trim_str(actor_username).empty()) {
+    auto urows = query_rows(
+      "SELECT role, COALESCE(can_view_phone, 1) AS can_view_phone, COALESCE(can_view_national_id, 1) AS can_view_national_id, "
+      "COALESCE(can_view_tax_number, 1) AS can_view_tax_number, COALESCE(can_view_commercial_register, 1) AS can_view_commercial_register, "
+      "COALESCE(can_view_address, 1) AS can_view_address, COALESCE(can_view_tax_office, 1) AS can_view_tax_office, "
+      "COALESCE(can_view_portals, 1) AS can_view_portals, COALESCE(can_view_reports, 1) AS can_view_reports "
+      "FROM users WHERE username = ?",
+      {DbParam::from_text(trim_str(actor_username))});
+    if (!urows.empty()) vp = resolve_view_perms(&urows[0]);
+  }
+  mask_client_row(rows[0], vp);
 
   auto files = query_rows(
     "SELECT cf.*, "
@@ -1406,6 +1528,7 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
   std::string tax_raw = payload.get("tax_number").as_string();
   std::string comm = sql_compat::normalize_digits(trim_str(payload.get("commercial_register").as_string()));
   std::string nat_id = sql_compat::normalize_digits(trim_str(payload.get("national_id").as_string()));
+  std::string tax_office = trim_str(payload.get("tax_office").as_string());
 
   if (name.empty() || file_no.empty()) {
     return make_error("يرجى إدخال اسم العميل ورقم الملف.");
@@ -1417,7 +1540,7 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
 
   // File numbers may repeat across different clients; only tax_number is unique per client.
   // If tax_number already exists, attach additional file numbers as sub-files under that existing client.
-  auto same_tax = query_rows("SELECT id, client_name, file_number, file_sub, COALESCE(national_id, '') AS national_id FROM clients WHERE tax_number = ? ORDER BY id ASC LIMIT 1",
+  auto same_tax = query_rows("SELECT id, client_name, file_number, file_sub, COALESCE(national_id, '') AS national_id, COALESCE(tax_office, '') AS tax_office, is_vat, is_withholding FROM clients WHERE tax_number = ? ORDER BY id ASC LIMIT 1",
                              {DbParam::from_text(tax)});
   if (!same_tax.empty()) {
     int64_t existing_cid = same_tax[0]["id"].as_int(0);
@@ -1431,6 +1554,9 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
     }
     if (!nat_id.empty() && same_tax[0]["national_id"].as_string().empty()) {
       exec_sql("UPDATE clients SET national_id = ? WHERE id = ?", {DbParam::from_text(nat_id), DbParam::from_int(existing_cid)});
+    }
+    if (!tax_office.empty() && same_tax[0]["tax_office"].as_string().empty()) {
+      exec_sql("UPDATE clients SET tax_office = ? WHERE id = ?", {DbParam::from_text(tax_office), DbParam::from_int(existing_cid)});
     }
     auto ord_rows = query_rows("SELECT COALESCE(MAX(sort_order), 0) + 1 AS nxt FROM client_files WHERE client_id = ?",
                                {DbParam::from_int(existing_cid)});
@@ -1447,7 +1573,9 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
       &ferr);
     if (fid <= 0) return make_error(ferr.empty() ? "تعذر إضافة الملف الفرعي." : ferr);
 
-    ensure_file_default_folders(existing_cid, fid, false);
+    bool ex_vat = same_tax[0]["is_vat"].as_int(0) != 0;
+    bool ex_wh = same_tax[0]["is_withholding"].as_int(0) != 0;
+    ensure_file_default_folders(existing_cid, fid, false, ex_vat, ex_wh);
     log_action(actor_username, "إضافة ملف فرعي بنفس الرقم الضريبي", existing_name + " <- " + file_no);
     bump_sync();
 
@@ -1467,14 +1595,15 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
 
   std::string err;
   int64_t cid = insert_returning_id(
-    "INSERT INTO clients (client_name, file_number, file_sub, tax_number, commercial_register, national_id, activity, phone, contact_person, address, notes, is_vat, is_withholding, display_order) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO clients (client_name, file_number, file_sub, tax_number, commercial_register, national_id, activity, phone, contact_person, address, tax_office, notes, is_vat, is_withholding, display_order) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     {DbParam::from_text(name), DbParam::from_text(file_no), DbParam::from_text(file_sub),
      DbParam::from_text(tax), DbParam::from_text(comm), DbParam::from_text(nat_id),
      DbParam::from_text(trim_str(payload.get("activity").as_string())),
      DbParam::from_text(sql_compat::normalize_digits(trim_str(payload.get("phone").as_string()))),
      DbParam::from_text(trim_str(payload.get("contact_person").as_string())),
      DbParam::from_text(trim_str(payload.get("address").as_string())),
+     DbParam::from_text(tax_office),
      DbParam::from_text(trim_str(payload.get("notes").as_string())),
      DbParam::from_int(is_vat ? 1 : 0), DbParam::from_int(is_wh ? 1 : 0), DbParam::from_int(next_order)},
     &err);
@@ -1507,37 +1636,69 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
 }
 
 JsonValue DbEngine::update_client(int64_t client_id, const JsonValue& payload, const std::string& actor_username) {
+  auto existing_rows = query_rows("SELECT * FROM clients WHERE id = ?", {DbParam::from_int(client_id)});
+  if (existing_rows.empty()) return make_error("العميل غير موجود.");
+
+  UserViewPerms vp;
+  if (!trim_str(actor_username).empty()) {
+    auto urows = query_rows(
+      "SELECT role, COALESCE(can_view_phone, 1) AS can_view_phone, COALESCE(can_view_national_id, 1) AS can_view_national_id, "
+      "COALESCE(can_view_tax_number, 1) AS can_view_tax_number, COALESCE(can_view_commercial_register, 1) AS can_view_commercial_register, "
+      "COALESCE(can_view_address, 1) AS can_view_address, COALESCE(can_view_tax_office, 1) AS can_view_tax_office "
+      "FROM users WHERE username = ?",
+      {DbParam::from_text(trim_str(actor_username))});
+    if (!urows.empty()) vp = resolve_view_perms(&urows[0]);
+  }
+
   std::string name = trim_str(payload.get("client_name").as_string());
   std::string file_no = sql_compat::normalize_digits(trim_str(payload.get("file_number").as_string()));
   std::string file_sub = sql_compat::normalize_digits(trim_str(payload.get("file_sub").as_string()));
-  std::string tax_raw = payload.get("tax_number").as_string();
-  std::string comm = sql_compat::normalize_digits(trim_str(payload.get("commercial_register").as_string()));
-  std::string nat_id = sql_compat::normalize_digits(trim_str(payload.get("national_id").as_string()));
-
   if (name.empty() || file_no.empty()) {
     return make_error("يرجى إدخال اسم العميل ورقم الملف.");
   }
-  std::string tax, tax_err;
-  if (!sql_compat::validate_tax_number(tax_raw, tax, tax_err)) {
-    return make_error(tax_err);
+
+  std::string tax = existing_rows[0]["tax_number"].as_string();
+  if (vp.tax_number) {
+    std::string tax_raw = payload.get("tax_number").as_string();
+    std::string tax_err;
+    if (!sql_compat::validate_tax_number(tax_raw, tax, tax_err)) {
+      return make_error(tax_err);
+    }
+    auto dup_tax = query_rows("SELECT id, client_name FROM clients WHERE tax_number = ? AND id <> ?",
+                              {DbParam::from_text(tax), DbParam::from_int(client_id)});
+    if (!dup_tax.empty()) {
+      return make_error("رقم التسجيل الضريبي مسجّل مسبقًا للعميل «" + dup_tax[0]["client_name"].as_string() + "» ولا يمكن تكراره.");
+    }
   }
-  auto dup_tax = query_rows("SELECT id, client_name FROM clients WHERE tax_number = ? AND id <> ?",
-                            {DbParam::from_text(tax), DbParam::from_int(client_id)});
-  if (!dup_tax.empty()) {
-    return make_error("رقم التسجيل الضريبي مسجّل مسبقًا للعميل «" + dup_tax[0]["client_name"].as_string() + "» ولا يمكن تكراره.");
-  }
+
+  std::string comm = vp.commercial_register
+    ? sql_compat::normalize_digits(trim_str(payload.get("commercial_register").as_string()))
+    : existing_rows[0]["commercial_register"].as_string();
+  std::string nat_id = vp.national_id
+    ? sql_compat::normalize_digits(trim_str(payload.get("national_id").as_string()))
+    : existing_rows[0]["national_id"].as_string();
+  std::string phone = vp.phone
+    ? sql_compat::normalize_digits(trim_str(payload.get("phone").as_string()))
+    : existing_rows[0]["phone"].as_string();
+  std::string address = vp.address
+    ? trim_str(payload.get("address").as_string())
+    : existing_rows[0]["address"].as_string();
+  std::string tax_office = vp.tax_office
+    ? trim_str(payload.get("tax_office").as_string())
+    : existing_rows[0]["tax_office"].as_string();
 
   bool is_vat = payload.get("is_vat").as_bool(false);
   bool is_wh = payload.get("is_withholding").as_bool(false);
   std::string err;
   if (!exec_sql(
-        "UPDATE clients SET client_name=?, file_number=?, file_sub=?, tax_number=?, commercial_register=?, national_id=?, activity=?, phone=?, contact_person=?, address=?, notes=?, is_vat=?, is_withholding=? WHERE id=?",
+        "UPDATE clients SET client_name=?, file_number=?, file_sub=?, tax_number=?, commercial_register=?, national_id=?, activity=?, phone=?, contact_person=?, address=?, tax_office=?, notes=?, is_vat=?, is_withholding=? WHERE id=?",
         {DbParam::from_text(name), DbParam::from_text(file_no), DbParam::from_text(file_sub),
          DbParam::from_text(tax), DbParam::from_text(comm), DbParam::from_text(nat_id),
          DbParam::from_text(trim_str(payload.get("activity").as_string())),
-         DbParam::from_text(sql_compat::normalize_digits(trim_str(payload.get("phone").as_string()))),
+         DbParam::from_text(phone),
          DbParam::from_text(trim_str(payload.get("contact_person").as_string())),
-         DbParam::from_text(trim_str(payload.get("address").as_string())),
+         DbParam::from_text(address),
+         DbParam::from_text(tax_office),
          DbParam::from_text(trim_str(payload.get("notes").as_string())),
          DbParam::from_int(is_vat ? 1 : 0), DbParam::from_int(is_wh ? 1 : 0),
          DbParam::from_int(client_id)}, &err)) {
@@ -1545,7 +1706,11 @@ JsonValue DbEngine::update_client(int64_t client_id, const JsonValue& payload, c
   }
   exec_sql("UPDATE client_files SET file_number=?, file_sub=? WHERE client_id=? AND is_primary=1",
            {DbParam::from_text(file_no), DbParam::from_text(file_sub), DbParam::from_int(client_id)});
-  // Default folders are created once at client creation (or on demand via restore_default_folders).
+
+  // When VAT or withholding tax is enabled during edit, ensure their subfolders exist inside الضرائب for all client files
+  if (is_vat || is_wh) {
+    ensure_client_default_folders(client_id, is_vat, is_wh);
+  }
 
   if (payload.get("custom_fields").is_object()) {
     for (const auto& [k, v] : payload.get("custom_fields").as_object()) {
@@ -1610,11 +1775,14 @@ JsonValue DbEngine::add_client_file(int64_t client_id, const JsonValue& payload,
   auto dup = query_rows("SELECT id FROM client_files WHERE client_id = ? AND file_number = ? AND file_sub = ?",
                         {DbParam::from_int(client_id), DbParam::from_text(fn), DbParam::from_text(fs)});
   if (!dup.empty()) return make_error("رقم الملف مسجّل بالفعل لهذا العميل.");
+  auto cl_flags = query_rows("SELECT is_vat, is_withholding FROM clients WHERE id = ?", {DbParam::from_int(client_id)});
+  bool is_vat = !cl_flags.empty() && cl_flags[0]["is_vat"].as_int(0) != 0;
+  bool is_wh = !cl_flags.empty() && cl_flags[0]["is_withholding"].as_int(0) != 0;
   int64_t fid = insert_returning_id(
     "INSERT INTO client_files (client_id, file_number, file_sub, label, is_hidden, is_primary, sort_order) VALUES (?, ?, ?, ?, 0, 0, 10)",
     {DbParam::from_int(client_id), DbParam::from_text(fn), DbParam::from_text(fs), DbParam::from_text(lbl)});
   if (fid > 0) {
-    ensure_file_default_folders(client_id, fid, false);
+    ensure_file_default_folders(client_id, fid, false, is_vat, is_wh);
   }
   log_action(actor_username, "إضافة رقم ملف للعميل", fn);
   bump_sync();
@@ -1816,13 +1984,16 @@ JsonValue DbEngine::delete_folder(int64_t folder_id, const std::string& actor_us
 }
 
 JsonValue DbEngine::restore_default_folders(int64_t client_id, int64_t file_id, const std::string& actor_username) {
+  auto cl_flags = query_rows("SELECT is_vat, is_withholding FROM clients WHERE id = ?", {DbParam::from_int(client_id)});
+  bool is_vat = !cl_flags.empty() && cl_flags[0]["is_vat"].as_int(0) != 0;
+  bool is_wh = !cl_flags.empty() && cl_flags[0]["is_withholding"].as_int(0) != 0;
   if (file_id > 0) {
     auto cf = query_rows("SELECT is_primary FROM client_files WHERE id = ? AND client_id = ?",
                          {DbParam::from_int(file_id), DbParam::from_int(client_id)});
     bool is_prim = !cf.empty() && cf[0]["is_primary"].as_int(0) != 0;
-    ensure_file_default_folders(client_id, file_id, is_prim);
+    ensure_file_default_folders(client_id, file_id, is_prim, is_vat, is_wh);
   } else {
-    ensure_client_default_folders(client_id, false, false);
+    ensure_client_default_folders(client_id, is_vat, is_wh);
   }
   log_action(actor_username, "استعادة المجلدات الافتراضية", "client=" + std::to_string(client_id) + (file_id > 0 ? (" file=" + std::to_string(file_id)) : ""));
   bump_sync();
@@ -2150,7 +2321,10 @@ std::string DbEngine::resolve_doc_abs_path(int64_t doc_id) {
   return p8(c1);
 }
 
-JsonValue DbEngine::list_client_portals(int64_t client_id) {
+JsonValue DbEngine::list_client_portals(int64_t client_id, const std::string& actor_username) {
+  if (!trim_str(actor_username).empty() && !has_user_permission(actor_username, "can_view_portals")) {
+    return make_error("ليست لديك صلاحية الاطلاع على بيانات المنظومة الإلكترونية.");
+  }
   auto rows = query_rows("SELECT * FROM client_portals WHERE client_id = ?", {DbParam::from_int(client_id)});
   JsonValue arr = JsonValue::array();
   for (auto& r : rows) arr.as_array_mut().push_back(JsonValue(r));
@@ -2184,7 +2358,10 @@ bool is_valid_report_category(const std::string& cat) {
 }
 } // namespace
 
-JsonValue DbEngine::list_client_reports(int64_t client_id, const std::string& category) {
+JsonValue DbEngine::list_client_reports(int64_t client_id, const std::string& category, const std::string& actor_username) {
+  if (!trim_str(actor_username).empty() && !has_user_permission(actor_username, "can_view_reports")) {
+    return make_error("ليست لديك صلاحية الاطلاع على تقارير العميل.");
+  }
   if (client_id <= 0) return make_error("العميل غير محدد.");
   std::string clean_cat = trim_str(category);
 
@@ -2276,9 +2453,9 @@ JsonValue DbEngine::update_client_report(int64_t report_id, const JsonValue& pay
   if (report_id <= 0) return make_error("التقرير غير محدد.");
   auto existing = query_rows("SELECT id, created_by FROM client_reports WHERE id = ?", {DbParam::from_int(report_id)});
   if (existing.empty()) return make_error("التقرير غير موجود.");
-  if (!has_user_permission(actor_username, "can_edit") &&
+  if (!is_admin_user(actor_username) &&
       existing[0]["created_by"].as_string() != trim_str(actor_username)) {
-    return make_error("ليست لديك صلاحية تعديل هذا التقرير.");
+    return make_error("تعديل التقرير متاح فقط للمستخدم الذي أضافه أو للمدير العام.");
   }
 
   std::string title = trim_str(payload.get("report_title").as_string());
@@ -2366,7 +2543,16 @@ JsonValue DbEngine::delete_reminder(int64_t reminder_id, const std::string& acto
 
 JsonValue DbEngine::list_users() {
   auto rows = query_rows(
-    "SELECT u.id, u.username, u.role, u.can_add, u.can_edit, u.can_delete, u.can_upload, u.client_scope, u.is_active, u.avatar_b64, "
+    "SELECT u.id, u.username, u.role, u.can_add, u.can_edit, u.can_delete, u.can_upload, u.client_scope, u.is_active, "
+    "COALESCE(u.can_view_phone, 1) AS can_view_phone, "
+    "COALESCE(u.can_view_national_id, 1) AS can_view_national_id, "
+    "COALESCE(u.can_view_tax_number, 1) AS can_view_tax_number, "
+    "COALESCE(u.can_view_commercial_register, 1) AS can_view_commercial_register, "
+    "COALESCE(u.can_view_address, 1) AS can_view_address, "
+    "COALESCE(u.can_view_tax_office, 1) AS can_view_tax_office, "
+    "COALESCE(u.can_view_portals, 1) AS can_view_portals, "
+    "COALESCE(u.can_view_reports, 1) AS can_view_reports, "
+    "u.avatar_b64, "
     "COALESCE(p.is_online, 0) AS is_online, COALESCE(p.last_seen_ts, 0) AS last_seen_ts, COALESCE(p.device_name, '') AS device_name "
     "FROM users u LEFT JOIN user_presence p ON p.username = u.username ORDER BY u.id ASC");
   auto uc_rows = query_rows("SELECT user_id, client_id FROM user_clients");
@@ -2400,19 +2586,33 @@ JsonValue DbEngine::add_user(const JsonValue& payload, const std::string& actor_
   auto dup = query_rows("SELECT id FROM users WHERE username = ?", {DbParam::from_text(u)});
   if (!dup.empty()) return make_error("اسم المستخدم موجود بالفعل.");
 
+  bool is_adm = (role == "admin");
   bool is_mgr = (role == "manager");
-  bool ca = (role == "admin") ? true : payload.get("can_add").as_bool(is_mgr);
-  bool ce = (role == "admin") ? true : payload.get("can_edit").as_bool(is_mgr);
-  bool cd = (role == "admin") ? true : payload.get("can_delete").as_bool(false);
-  bool cu = (role == "admin") ? true : payload.get("can_upload").as_bool(true);
-  std::string scope = (role == "admin") ? "all" : (payload.get("client_scope").as_string() == "selected" ? "selected" : "all");
+  bool ca = is_adm ? true : payload.get("can_add").as_bool(is_mgr);
+  bool ce = is_adm ? true : payload.get("can_edit").as_bool(is_mgr);
+  bool cd = is_adm ? true : payload.get("can_delete").as_bool(false);
+  bool cu = is_adm ? true : payload.get("can_upload").as_bool(true);
+  bool vp_phone = is_adm ? true : payload.get("can_view_phone").as_bool(true);
+  bool vp_nid = is_adm ? true : payload.get("can_view_national_id").as_bool(true);
+  bool vp_tax = is_adm ? true : payload.get("can_view_tax_number").as_bool(true);
+  bool vp_comm = is_adm ? true : payload.get("can_view_commercial_register").as_bool(true);
+  bool vp_addr = is_adm ? true : payload.get("can_view_address").as_bool(true);
+  bool vp_off = is_adm ? true : payload.get("can_view_tax_office").as_bool(true);
+  bool vp_port = is_adm ? true : payload.get("can_view_portals").as_bool(true);
+  bool vp_rep = is_adm ? true : payload.get("can_view_reports").as_bool(true);
+  std::string scope = is_adm ? "all" : (payload.get("client_scope").as_string() == "selected" ? "selected" : "all");
 
   int64_t uid = insert_returning_id(
-    "INSERT INTO users (username, password_hash, role, can_add, can_edit, can_delete, can_upload, client_scope, is_active, avatar_b64) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+    "INSERT INTO users (username, password_hash, role, can_add, can_edit, can_delete, can_upload, client_scope, is_active, "
+    "can_view_phone, can_view_national_id, can_view_tax_number, can_view_commercial_register, can_view_address, can_view_tax_office, can_view_portals, can_view_reports, avatar_b64) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     {DbParam::from_text(u), DbParam::from_text(crypto::hash_password(pw)), DbParam::from_text(role),
      DbParam::from_int(ca ? 1 : 0), DbParam::from_int(ce ? 1 : 0), DbParam::from_int(cd ? 1 : 0), DbParam::from_int(cu ? 1 : 0),
-     DbParam::from_text(scope), DbParam::from_text(payload.get("avatar_b64").as_string())});
+     DbParam::from_text(scope),
+     DbParam::from_int(vp_phone ? 1 : 0), DbParam::from_int(vp_nid ? 1 : 0), DbParam::from_int(vp_tax ? 1 : 0),
+     DbParam::from_int(vp_comm ? 1 : 0), DbParam::from_int(vp_addr ? 1 : 0), DbParam::from_int(vp_off ? 1 : 0),
+     DbParam::from_int(vp_port ? 1 : 0), DbParam::from_int(vp_rep ? 1 : 0),
+     DbParam::from_text(payload.get("avatar_b64").as_string())});
 
   if (uid > 0 && scope == "selected") {
     for (const auto& cid : payload.get("allowed_client_ids").as_array()) {
@@ -2428,17 +2628,32 @@ JsonValue DbEngine::add_user(const JsonValue& payload, const std::string& actor_
 JsonValue DbEngine::update_user(int64_t user_id, const JsonValue& payload, const std::string& actor_username) {
   std::string role = trim_str(payload.get("role").as_string());
   if (role.empty()) role = "user";
+  bool is_adm = (role == "admin");
   bool is_mgr = (role == "manager");
-  bool ca = (role == "admin") ? true : payload.get("can_add").as_bool(is_mgr);
-  bool ce = (role == "admin") ? true : payload.get("can_edit").as_bool(is_mgr);
-  bool cd = (role == "admin") ? true : payload.get("can_delete").as_bool(false);
-  bool cu = (role == "admin") ? true : payload.get("can_upload").as_bool(true);
-  std::string scope = (role == "admin") ? "all" : (payload.get("client_scope").as_string() == "selected" ? "selected" : "all");
+  bool ca = is_adm ? true : payload.get("can_add").as_bool(is_mgr);
+  bool ce = is_adm ? true : payload.get("can_edit").as_bool(is_mgr);
+  bool cd = is_adm ? true : payload.get("can_delete").as_bool(false);
+  bool cu = is_adm ? true : payload.get("can_upload").as_bool(true);
+  bool vp_phone = is_adm ? true : payload.get("can_view_phone").as_bool(true);
+  bool vp_nid = is_adm ? true : payload.get("can_view_national_id").as_bool(true);
+  bool vp_tax = is_adm ? true : payload.get("can_view_tax_number").as_bool(true);
+  bool vp_comm = is_adm ? true : payload.get("can_view_commercial_register").as_bool(true);
+  bool vp_addr = is_adm ? true : payload.get("can_view_address").as_bool(true);
+  bool vp_off = is_adm ? true : payload.get("can_view_tax_office").as_bool(true);
+  bool vp_port = is_adm ? true : payload.get("can_view_portals").as_bool(true);
+  bool vp_rep = is_adm ? true : payload.get("can_view_reports").as_bool(true);
+  std::string scope = is_adm ? "all" : (payload.get("client_scope").as_string() == "selected" ? "selected" : "all");
 
-  exec_sql("UPDATE users SET role=?, can_add=?, can_edit=?, can_delete=?, can_upload=?, client_scope=? WHERE id=?",
-           {DbParam::from_text(role), DbParam::from_int(ca ? 1 : 0), DbParam::from_int(ce ? 1 : 0),
-            DbParam::from_int(cd ? 1 : 0), DbParam::from_int(cu ? 1 : 0), DbParam::from_text(scope),
-            DbParam::from_int(user_id)});
+  exec_sql(
+    "UPDATE users SET role=?, can_add=?, can_edit=?, can_delete=?, can_upload=?, client_scope=?, "
+    "can_view_phone=?, can_view_national_id=?, can_view_tax_number=?, can_view_commercial_register=?, "
+    "can_view_address=?, can_view_tax_office=?, can_view_portals=?, can_view_reports=? WHERE id=?",
+    {DbParam::from_text(role), DbParam::from_int(ca ? 1 : 0), DbParam::from_int(ce ? 1 : 0),
+     DbParam::from_int(cd ? 1 : 0), DbParam::from_int(cu ? 1 : 0), DbParam::from_text(scope),
+     DbParam::from_int(vp_phone ? 1 : 0), DbParam::from_int(vp_nid ? 1 : 0), DbParam::from_int(vp_tax ? 1 : 0),
+     DbParam::from_int(vp_comm ? 1 : 0), DbParam::from_int(vp_addr ? 1 : 0), DbParam::from_int(vp_off ? 1 : 0),
+     DbParam::from_int(vp_port ? 1 : 0), DbParam::from_int(vp_rep ? 1 : 0),
+     DbParam::from_int(user_id)});
 
   if (scope == "selected" || payload.contains("allowed_client_ids")) {
     exec_sql("DELETE FROM user_clients WHERE user_id = ?", {DbParam::from_int(user_id)});
@@ -2500,6 +2715,30 @@ JsonValue DbEngine::list_audit_log(const std::string& filter_user, const std::st
   for (auto& r : rows) arr.as_array_mut().push_back(JsonValue(r));
   JsonValue res = make_ok();
   res["logs"] = arr;
+  return res;
+}
+
+JsonValue DbEngine::poll_activity_notifications(int64_t since_id, const std::string& /*actor_username*/) {
+  auto rows = query_rows(
+    "SELECT id, ts, username, action, details FROM audit_log "
+    "WHERE id > ? AND action <> 'تسجيل الدخول' "
+    "ORDER BY id ASC LIMIT 40",
+    {DbParam::from_int(since_id)});
+  int64_t latest = since_id;
+  JsonValue arr = JsonValue::array();
+  for (auto& r : rows) {
+    int64_t rid = r["id"].as_int(0);
+    if (rid > latest) latest = rid;
+    arr.as_array_mut().push_back(JsonValue(r));
+  }
+  auto max_aud = query_rows("SELECT COALESCE(MAX(id), 0) AS mid FROM audit_log");
+  if (!max_aud.empty()) {
+    int64_t mid = max_aud[0]["mid"].as_int(0);
+    if (mid > latest) latest = mid;
+  }
+  JsonValue res = make_ok();
+  res["notifications"] = arr;
+  res["latest_id"] = latest;
   return res;
 }
 
@@ -2787,13 +3026,13 @@ JsonValue DbEngine::restore_backup(const std::string& backup_file, const std::st
         std::string nat_id = sql_compat::normalize_digits(trim_str(c.get("national_id").as_string()));
         if (cname.empty() || fnum.empty()) continue;
         if (exec_sql(
-              "INSERT OR IGNORE INTO clients (client_name, file_number, file_sub, tax_number, commercial_register, national_id, activity, phone, contact_person, address, notes, archived) "
-              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              "INSERT OR IGNORE INTO clients (client_name, file_number, file_sub, tax_number, commercial_register, national_id, activity, phone, contact_person, address, tax_office, notes, archived) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
               {DbParam::from_text(cname), DbParam::from_text(fnum), DbParam::from_text(fsub),
                DbParam::from_text(tax), DbParam::from_text(comm), DbParam::from_text(nat_id),
                DbParam::from_text(c.get("activity").as_string()), DbParam::from_text(c.get("phone").as_string()),
                DbParam::from_text(c.get("contact_person").as_string()), DbParam::from_text(c.get("address").as_string()),
-               DbParam::from_text(c.get("notes").as_string()), DbParam::from_int(archived_flag)})) {
+               DbParam::from_text(c.get("tax_office").as_string()), DbParam::from_text(c.get("notes").as_string()), DbParam::from_int(archived_flag)})) {
           ++restored_clients;
         }
       }
@@ -3005,21 +3244,46 @@ inline std::unordered_map<int64_t, std::unordered_map<std::string, xlsx_compat::
 }
 } // namespace
 
-JsonValue DbEngine::export_clients_csv(const std::string& dest_csv_path) {
-  auto rows = query_rows("SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, '') AS national_id, address, activity, phone, contact_person, notes FROM clients ORDER BY display_order ASC, id ASC");
-  auto portal_rows = query_rows("SELECT client_id, portal_key, portal_user, portal_password, gmail_email, gmail_password FROM client_portals");
+JsonValue DbEngine::export_clients_csv(const std::string& dest_csv_path, const std::string& actor_username) {
+  UserViewPerms vp;
+  bool restricted = false;
+  int64_t uid = 0;
+  if (!trim_str(actor_username).empty()) {
+    auto urows = query_rows(
+      "SELECT id, role, client_scope, COALESCE(can_view_phone, 1) AS can_view_phone, COALESCE(can_view_national_id, 1) AS can_view_national_id, "
+      "COALESCE(can_view_tax_number, 1) AS can_view_tax_number, COALESCE(can_view_commercial_register, 1) AS can_view_commercial_register, "
+      "COALESCE(can_view_address, 1) AS can_view_address, COALESCE(can_view_tax_office, 1) AS can_view_tax_office, "
+      "COALESCE(can_view_portals, 1) AS can_view_portals FROM users WHERE username = ?",
+      {DbParam::from_text(trim_str(actor_username))});
+    if (!urows.empty()) {
+      vp = resolve_view_perms(&urows[0]);
+      restricted = (urows[0]["role"].as_string() != "admin" && urows[0]["client_scope"].as_string() == "selected");
+      uid = urows[0]["id"].as_int(0);
+    }
+  }
+  std::string csql = "SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, '') AS national_id, address, COALESCE(tax_office, '') AS tax_office, activity, phone, contact_person, notes FROM clients ";
+  std::vector<DbParam> cparams;
+  if (restricted) {
+    csql += "WHERE id IN (SELECT client_id FROM user_clients WHERE user_id = ?) ";
+    cparams.push_back(DbParam::from_int(uid));
+  }
+  csql += "ORDER BY display_order ASC, id ASC";
+  auto rows = query_rows(csql, cparams);
+  auto portal_rows = vp.portals ? query_rows("SELECT client_id, portal_key, portal_user, portal_password, gmail_email, gmail_password FROM client_portals") : DbRows{};
   auto by_client = load_portals_by_client_map(portal_rows);
 
   std::string out = "\xEF\xBB\xBF"; // UTF-8 BOM for Excel Arabic support
-  out += "اسم العميل,رقم الملف,فرعي,رقم التسجيل,رقم السجل,الرقم القومي,العنوان,النشاط,رقم التليفون,المسؤول,ملاحظات,"
+  out += "اسم العميل,رقم الملف,فرعي,رقم التسجيل,رقم السجل,الرقم القومي,العنوان,المأمورية التابع لها,النشاط,رقم التليفون,المسؤول,ملاحظات,"
          "اسم مستخدم الضرائب العامة,كلمة سر الضرائب العامة,بريد الضرائب العامة,كلمة سر بريد الضرائب العامة,"
          "اسم مستخدم الساب,كلمة سر الساب,بريد الساب,كلمة سر بريد الساب,"
          "اسم مستخدم الفاتورة الإلكترونية,كلمة سر الفاتورة الإلكترونية,بريد الفاتورة الإلكترونية,كلمة سر بريد الفاتورة الإلكترونية\r\n";
 
-  for (const auto& r : rows) {
+  for (auto& r : rows) {
+    mask_client_row(r, vp);
     int64_t cid = r.at("id").as_int(0);
     const auto& pm = by_client[cid];
     auto get_p = [&](const char* key) -> xlsx_compat::PortalSheetData {
+      if (!vp.portals) return {};
       auto it = pm.find(key);
       return (it != pm.end()) ? it->second : xlsx_compat::PortalSheetData{};
     };
@@ -3034,6 +3298,7 @@ JsonValue DbEngine::export_clients_csv(const std::string& dest_csv_path) {
            csv_escape(r.at("commercial_register").as_string()) + "," +
            csv_escape(r.at("national_id").as_string()) + "," +
            csv_escape(r.at("address").as_string()) + "," +
+           csv_escape(r.at("tax_office").as_string()) + "," +
            csv_escape(r.at("activity").as_string()) + "," +
            csv_escape(r.at("phone").as_string()) + "," +
            csv_escape(r.at("contact_person").as_string()) + "," +
@@ -3059,14 +3324,38 @@ JsonValue DbEngine::export_clients_template_xlsx(const std::string& dest_xlsx_pa
   return make_ok();
 }
 
-JsonValue DbEngine::export_clients_xlsx(const std::string& dest_xlsx_path) {
-  auto rows = query_rows("SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, '') AS national_id, address, activity, phone, contact_person, notes FROM clients ORDER BY display_order ASC, id ASC");
-  auto portal_rows = query_rows("SELECT client_id, portal_key, portal_user, portal_password, gmail_email, gmail_password FROM client_portals");
+JsonValue DbEngine::export_clients_xlsx(const std::string& dest_xlsx_path, const std::string& actor_username) {
+  UserViewPerms vp;
+  bool restricted = false;
+  int64_t uid = 0;
+  if (!trim_str(actor_username).empty()) {
+    auto urows = query_rows(
+      "SELECT id, role, client_scope, COALESCE(can_view_phone, 1) AS can_view_phone, COALESCE(can_view_national_id, 1) AS can_view_national_id, "
+      "COALESCE(can_view_tax_number, 1) AS can_view_tax_number, COALESCE(can_view_commercial_register, 1) AS can_view_commercial_register, "
+      "COALESCE(can_view_address, 1) AS can_view_address, COALESCE(can_view_tax_office, 1) AS can_view_tax_office, "
+      "COALESCE(can_view_portals, 1) AS can_view_portals FROM users WHERE username = ?",
+      {DbParam::from_text(trim_str(actor_username))});
+    if (!urows.empty()) {
+      vp = resolve_view_perms(&urows[0]);
+      restricted = (urows[0]["role"].as_string() != "admin" && urows[0]["client_scope"].as_string() == "selected");
+      uid = urows[0]["id"].as_int(0);
+    }
+  }
+  std::string csql = "SELECT id, client_name, file_number, file_sub, tax_number, commercial_register, COALESCE(national_id, '') AS national_id, address, COALESCE(tax_office, '') AS tax_office, activity, phone, contact_person, notes FROM clients ";
+  std::vector<DbParam> cparams;
+  if (restricted) {
+    csql += "WHERE id IN (SELECT client_id FROM user_clients WHERE user_id = ?) ";
+    cparams.push_back(DbParam::from_int(uid));
+  }
+  csql += "ORDER BY display_order ASC, id ASC";
+  auto rows = query_rows(csql, cparams);
+  auto portal_rows = vp.portals ? query_rows("SELECT client_id, portal_key, portal_user, portal_password, gmail_email, gmail_password FROM client_portals") : DbRows{};
   auto by_client = load_portals_by_client_map(portal_rows);
 
   std::vector<xlsx_compat::ImportedClientRow> items;
   items.reserve(rows.size());
-  for (const auto& r : rows) {
+  for (auto& r : rows) {
+    mask_client_row(r, vp);
     xlsx_compat::ImportedClientRow item;
     int64_t cid = r.at("id").as_int(0);
     item.client_name = r.at("client_name").as_string();
@@ -3076,14 +3365,17 @@ JsonValue DbEngine::export_clients_xlsx(const std::string& dest_xlsx_path) {
     item.commercial_register = r.at("commercial_register").as_string();
     item.national_id = r.at("national_id").as_string();
     item.address = r.at("address").as_string();
+    item.tax_office = r.at("tax_office").as_string();
     item.activity = r.at("activity").as_string();
     item.phone = r.at("phone").as_string();
     item.contact_person = r.at("contact_person").as_string();
     item.notes = r.at("notes").as_string();
-    if (auto cit = by_client.find(cid); cit != by_client.end()) {
-      if (auto pit = cit->second.find("tax"); pit != cit->second.end()) item.tax_portal = pit->second;
-      if (auto pit = cit->second.find("sab"); pit != cit->second.end()) item.sab_portal = pit->second;
-      if (auto pit = cit->second.find("einvoice"); pit != cit->second.end()) item.einvoice_portal = pit->second;
+    if (vp.portals) {
+      if (auto cit = by_client.find(cid); cit != by_client.end()) {
+        if (auto pit = cit->second.find("tax"); pit != cit->second.end()) item.tax_portal = pit->second;
+        if (auto pit = cit->second.find("sab"); pit != cit->second.end()) item.sab_portal = pit->second;
+        if (auto pit = cit->second.find("einvoice"); pit != cit->second.end()) item.einvoice_portal = pit->second;
+      }
     }
     items.push_back(std::move(item));
   }
@@ -3148,6 +3440,7 @@ JsonValue DbEngine::import_clients_sheet(const std::string& file_path, const std
       payload["commercial_register"] = mapped.commercial_register;
       payload["national_id"] = mapped.national_id;
       payload["address"] = mapped.address;
+      payload["tax_office"] = mapped.tax_office;
       payload["activity"] = mapped.activity;
       payload["phone"] = mapped.phone;
       payload["contact_person"] = mapped.contact_person;

@@ -82,7 +82,7 @@ public:
 
   // Clients
   JsonValue list_clients(bool archived_only, const std::string& actor_username);
-  JsonValue get_client_details(int64_t client_id);
+  JsonValue get_client_details(int64_t client_id, const std::string& actor_username = "");
   JsonValue add_client(const JsonValue& payload, const std::string& actor_username);
   JsonValue update_client(int64_t client_id, const JsonValue& payload, const std::string& actor_username);
   JsonValue set_client_archived(int64_t client_id, bool archived, const std::string& actor_username);
@@ -125,9 +125,9 @@ public:
   JsonValue empty_trash(const std::string& actor_username);
 
   // Portals & Reminders & Client Reports
-  JsonValue list_client_portals(int64_t client_id);
+  JsonValue list_client_portals(int64_t client_id, const std::string& actor_username = "");
   JsonValue save_client_portal(int64_t client_id, const JsonValue& payload, const std::string& actor_username);
-  JsonValue list_client_reports(int64_t client_id, const std::string& category = "");
+  JsonValue list_client_reports(int64_t client_id, const std::string& category = "", const std::string& actor_username = "");
   JsonValue add_client_report(int64_t client_id, const JsonValue& payload, const std::string& actor_username);
   JsonValue update_client_report(int64_t report_id, const JsonValue& payload, const std::string& actor_username);
   JsonValue delete_client_report(int64_t report_id, const std::string& actor_username);
@@ -146,15 +146,16 @@ public:
 
   // Audit & Backup & Excel/CSV
   JsonValue list_audit_log(const std::string& filter_user, const std::string& filter_query);
+  JsonValue poll_activity_notifications(int64_t since_id, const std::string& actor_username);
   JsonValue create_backup(const std::string& dest_file, const std::string& actor_username);
   JsonValue restore_backup(const std::string& backup_file, const std::string& actor_username);
   JsonValue save_backup_config(bool enabled, int interval_days, const std::string& folder, const std::string& actor_username);
   JsonValue run_auto_backup_if_due(bool force, const std::string& actor_username);
   JsonValue import_clients_sheet(const std::string& file_path, const std::string& actor_username);
   JsonValue export_clients_template_xlsx(const std::string& dest_xlsx_path);
-  JsonValue export_clients_xlsx(const std::string& dest_xlsx_path);
+  JsonValue export_clients_xlsx(const std::string& dest_xlsx_path, const std::string& actor_username = "");
   JsonValue import_clients_csv(const std::string& csv_path, const std::string& actor_username);
-  JsonValue export_clients_csv(const std::string& dest_csv_path);
+  JsonValue export_clients_csv(const std::string& dest_csv_path, const std::string& actor_username = "");
 
   std::string app_dir() const { return app_dir_; }
   std::string archive_dir() const { return archive_dir_; }
@@ -180,7 +181,7 @@ private:
   void load_office_config();
   bool save_office_config() const;
   bool ensure_schema(std::string& err_out);
-  void ensure_file_default_folders(int64_t client_id, int64_t file_id, bool is_primary_file);
+  void ensure_file_default_folders(int64_t client_id, int64_t file_id, bool is_primary_file, bool is_vat = false, bool is_withholding = false);
   void ensure_client_default_folders(int64_t client_id, bool is_vat, bool is_withholding);
   int64_t get_or_create_folder(int64_t client_id, int64_t parent_id, int64_t file_id, const std::string& name);
   void bump_sync();

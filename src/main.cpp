@@ -49,11 +49,40 @@ namespace {
 
 constexpr UINT WM_CLIENIX_ASYNC_RESULT = WM_APP + 101;
 constexpr UINT WM_CLIENIX_SHELL_OP = WM_APP + 102;
+constexpr UINT WM_CLIENIX_TRAY = WM_APP + 105;
+constexpr UINT WM_CLIENIX_SHOW_WINDOW = WM_APP + 106;
+constexpr UINT ID_CLIENIX_TRAY_ICON = 1;
+constexpr UINT IDM_TRAY_OPEN = 4001;
+constexpr UINT IDM_TRAY_EXIT = 4002;
 constexpr UINT_PTR TIMER_AUTOBACKUP = 102;
 constexpr UINT_PTR TIMER_UPDATE_CHECK = 103;
 constexpr UINT_PTR TIMER_STARTUP_BACKUP = 104;
 constexpr int IDI_CLIENIX_ICON = 101;
 constexpr COLORREF CLIENIX_BOOT_BG = RGB(7, 25, 52);
+
+std::string encode_base64_bytes(const std::vector<uint8_t>& data) {
+  static constexpr char kTbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve(((data.size() + 2) / 3) * 4);
+  for (size_t i = 0; i < data.size(); i += 3) {
+    uint32_t b0 = data[i];
+    uint32_t b1 = (i + 1 < data.size()) ? data[i + 1] : 0;
+    uint32_t b2 = (i + 2 < data.size()) ? data[i + 2] : 0;
+    uint32_t tri = (b0 << 16) | (b1 << 8) | b2;
+    out.push_back(kTbl[(tri >> 18) & 0x3F]);
+    out.push_back(kTbl[(tri >> 12) & 0x3F]);
+    out.push_back((i + 1 < data.size()) ? kTbl[(tri >> 6) & 0x3F] : '=');
+    out.push_back((i + 2 < data.size()) ? kTbl[tri & 0x3F] : '=');
+  }
+  return out;
+}
+
+std::string to_lower_str(std::string s) {
+  for (char& c : s) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  }
+  return s;
+}
 
 struct PendingShellOp {
   std::string id;
@@ -278,6 +307,61 @@ struct AppState {
   bool bg_stopping = false;
   std::thread bg_worker;
   std::atomic<bool> shutting_down{false};
+  std::atomic<bool> run_in_background{true};
+  std::atomic<bool> force_quit{false};
+  bool tray_added = false;
+  bool tray_tip_shown = false;
+
+  void add_tray_icon(HINSTANCE hInst) {
+    if (!hwnd || tray_added) return;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd;
+    nid.uID = ID_CLIENIX_TRAY_ICON;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = WM_CLIENIX_TRAY;
+    nid.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(IDI_CLIENIX_ICON));
+    wcsncpy_s(nid.szTip, L"CLIENIX — يعمل في الخلفية", _TRUNCATE);
+    if (Shell_NotifyIconW(NIM_ADD, &nid)) {
+      tray_added = true;
+    }
+  }
+
+  void remove_tray_icon() {
+    if (!hwnd || !tray_added) return;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd;
+    nid.uID = ID_CLIENIX_TRAY_ICON;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+    tray_added = false;
+  }
+
+  void show_tray_balloon(const std::string& title, const std::string& msg) {
+    if (!hwnd || !tray_added) return;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd;
+    nid.uID = ID_CLIENIX_TRAY_ICON;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    wcsncpy_s(nid.szInfoTitle, utf8_to_wide(title).c_str(), _TRUNCATE);
+    wcsncpy_s(nid.szInfo, utf8_to_wide(msg).c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+  }
+
+  void restore_from_tray() {
+    if (!hwnd) return;
+    ShowWindow(hwnd, SW_SHOW);
+    if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+    SetForegroundWindow(hwnd);
+    if (controller) {
+      controller->put_IsVisible(TRUE);
+      RECT bounds{};
+      GetClientRect(hwnd, &bounds);
+      controller->put_Bounds(bounds);
+    }
+  }
 
   std::string get_active_user() {
     std::lock_guard<std::mutex> lk(user_mu);
@@ -423,7 +507,7 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
 
   // Clients
   if (method == "list_clients") return state.db.list_clients(p.get("archived").as_bool(false), actor);
-  if (method == "get_client_details") return state.db.get_client_details(p.get("client_id").as_int());
+  if (method == "get_client_details") return state.db.get_client_details(p.get("client_id").as_int(), actor);
   if (method == "add_client") return state.db.add_client(p, actor);
   if (method == "update_client") return state.db.update_client(p.get("client_id").as_int(), p, actor);
   if (method == "set_client_archived") return state.db.set_client_archived(p.get("client_id").as_int(), p.get("archived").as_bool(), actor);
@@ -464,11 +548,87 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
   if (method == "empty_trash") return state.db.empty_trash(actor);
   if (method == "search_documents") return state.db.search_documents(p.get("query").as_string(), actor);
   if (method == "list_printers") return list_printers_json();
+  if (method == "get_document_preview") {
+    int64_t doc_id = p.get("doc_id").as_int(0);
+    std::string abs = state.db.resolve_doc_abs_path(doc_id);
+    if (abs.empty()) {
+      return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر تحديد مسار المستند."}});
+    }
+    fs::path fp = path_from_utf8(abs);
+    std::error_code ec;
+    if (!fs::exists(fp, ec) || !fs::is_regular_file(fp, ec)) {
+      return JsonValue(JsonObject{{"ok", false}, {"error", "الملف غير موجود على القرص."}});
+    }
+    uint64_t sz = fs::file_size(fp, ec);
+    std::string ext = to_lower_str(wide_to_utf8(fp.extension().wstring()));
+    std::string fname = wide_to_utf8(fp.filename().wstring());
+    std::string mime;
+    std::string kind = "external";
+    if (ext == ".jpg" || ext == ".jpeg") { kind = "image"; mime = "image/jpeg"; }
+    else if (ext == ".png") { kind = "image"; mime = "image/png"; }
+    else if (ext == ".gif") { kind = "image"; mime = "image/gif"; }
+    else if (ext == ".bmp") { kind = "image"; mime = "image/bmp"; }
+    else if (ext == ".webp") { kind = "image"; mime = "image/webp"; }
+    else if (ext == ".svg") { kind = "image"; mime = "image/svg+xml"; }
+    else if (ext == ".pdf") { kind = "pdf"; mime = "application/pdf"; }
+    else if (ext == ".txt" || ext == ".csv" || ext == ".log" || ext == ".json" || ext == ".xml") {
+      kind = "text";
+      mime = "text/plain;charset=utf-8";
+    }
 
-  // Portals & Client Reports & Reminders
-  if (method == "list_portals") return state.db.list_client_portals(p.get("client_id").as_int());
+    JsonValue out = JsonValue::object();
+    out["ok"] = true;
+    out["kind"] = kind;
+    out["mime"] = mime;
+    out["ext"] = ext;
+    out["filename"] = fname;
+    out["size_bytes"] = static_cast<int64_t>(sz);
+
+    if (kind == "text") {
+      if (sz > 1024ULL * 1024ULL) {
+        out["kind"] = "external";
+        out["note"] = "الملف النصي كبير جدًا للمعاينة المباشرة.";
+        return out;
+      }
+      HANDLE hf = CreateFileW(fp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (hf == INVALID_HANDLE_VALUE) {
+        return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة الملف."}});
+      }
+      std::string txt(static_cast<size_t>(sz), '\0');
+      DWORD rd = 0;
+      if (sz > 0) ReadFile(hf, txt.data(), static_cast<DWORD>(sz), &rd, nullptr);
+      CloseHandle(hf);
+      txt.resize(rd);
+      out["text"] = txt;
+      return out;
+    }
+
+    if (kind == "image" || kind == "pdf") {
+      if (sz > 20ULL * 1024ULL * 1024ULL) {
+        out["kind"] = "external";
+        out["note"] = "حجم الملف أكبر من 20 ميجابايت — يمكنك فتحه أو طباعته مباشرة.";
+        return out;
+      }
+      HANDLE hf = CreateFileW(fp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (hf == INVALID_HANDLE_VALUE) {
+        return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة الملف."}});
+      }
+      std::vector<uint8_t> bytes(static_cast<size_t>(sz));
+      DWORD rd = 0;
+      if (sz > 0) ReadFile(hf, bytes.data(), static_cast<DWORD>(sz), &rd, nullptr);
+      CloseHandle(hf);
+      bytes.resize(rd);
+      out["data_b64"] = encode_base64_bytes(bytes);
+      return out;
+    }
+    return out;
+  }
+
+  // Portals & Client Reports & Reminders & Live Notifications
+  if (method == "poll_notifications") return state.db.poll_activity_notifications(p.get("since_id").as_int(0), actor);
+  if (method == "list_portals") return state.db.list_client_portals(p.get("client_id").as_int(), actor);
   if (method == "save_portal") return state.db.save_client_portal(p.get("client_id").as_int(), p, actor);
-  if (method == "list_client_reports") return state.db.list_client_reports(p.get("client_id").as_int(), p.get("category").as_string());
+  if (method == "list_client_reports") return state.db.list_client_reports(p.get("client_id").as_int(), p.get("category").as_string(), actor);
   if (method == "add_client_report") return state.db.add_client_report(p.get("client_id").as_int(), p, actor);
   if (method == "update_client_report") return state.db.update_client_report(p.get("report_id").as_int(), p, actor);
   if (method == "delete_client_report") return state.db.delete_client_report(p.get("report_id").as_int(), actor);
@@ -502,8 +662,8 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
       actor);
   }
   if (method == "run_backup_now") return state.db.run_auto_backup_if_due(true, actor);
-  if (method == "export_clients_csv") return state.db.export_clients_csv(picked_single);
-  if (method == "export_clients_xlsx") return state.db.export_clients_xlsx(picked_single);
+  if (method == "export_clients_csv") return state.db.export_clients_csv(picked_single, actor);
+  if (method == "export_clients_xlsx") return state.db.export_clients_xlsx(picked_single, actor);
   if (method == "import_clients_csv" || method == "import_clients_sheet") {
     return state.db.import_clients_sheet(picked_single, actor);
   }
@@ -547,6 +707,7 @@ void trigger_background_update_install(AppState* state, const std::string& rpc_i
   std::thread([state, rpc_id, install_dir]() {
     std::string err;
     bool started = clienix::updater::download_and_run_silent_installer(install_dir, err);
+    if (started && state) state->force_quit.store(true);
     clienix::JsonValue msg = clienix::JsonValue::object();
     msg["id"] = rpc_id;
     msg["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", started}, {"error", err}, {"restarting", started}});
@@ -644,10 +805,55 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
       }
       return 0;
     }
+    case WM_CLIENIX_SHOW_WINDOW:
+      if (state) state->restore_from_tray();
+      return 0;
+    case WM_CLIENIX_TRAY: {
+      UINT ev = LOWORD(lParam);
+      if (ev == WM_LBUTTONDBLCLK || ev == WM_LBUTTONUP || ev == NIN_BALLOONUSERCLICK) {
+        if (state) state->restore_from_tray();
+      } else if (ev == WM_RBUTTONUP && state) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        HMENU menu = CreatePopupMenu();
+        if (menu) {
+          AppendMenuW(menu, MF_STRING, IDM_TRAY_OPEN, L"فتح نافذة CLIENIX");
+          AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+          AppendMenuW(menu, MF_STRING, IDM_TRAY_EXIT, L"خروج نهائي من البرنامج");
+          SetForegroundWindow(hwnd);
+          TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+          DestroyMenu(menu);
+        }
+      }
+      return 0;
+    }
+    case WM_COMMAND:
+      if (LOWORD(wParam) == IDM_TRAY_OPEN && state) {
+        state->restore_from_tray();
+        return 0;
+      }
+      if (LOWORD(wParam) == IDM_TRAY_EXIT && state) {
+        state->force_quit.store(true);
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      break;
+    case WM_CLOSE:
+      if (state && state->run_in_background.load() && !state->force_quit.load() && !state->shutting_down.load()) {
+        ShowWindow(hwnd, SW_HIDE);
+        if (!state->tray_tip_shown) {
+          state->tray_tip_shown = true;
+          state->show_tray_balloon("CLIENIX يعمل في الخلفية", "تم تصغير البرنامج لشريط المهام — ستصلك إشعارات التعديلات تلقائيًا.");
+        }
+        return 0;
+      }
+      DestroyWindow(hwnd);
+      return 0;
     case WM_TIMER:
       if (wParam == 99) {
         KillTimer(hwnd, 99);
-        PostQuitMessage(0);
+        if (state) state->force_quit.store(true);
+        DestroyWindow(hwnd);
       } else if (wParam == TIMER_STARTUP_BACKUP && state) {
         KillTimer(hwnd, TIMER_STARTUP_BACKUP);
         std::string actor = state->get_active_user();
@@ -668,6 +874,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
       KillTimer(hwnd, TIMER_AUTOBACKUP);
       KillTimer(hwnd, TIMER_UPDATE_CHECK);
       if (state) {
+        state->remove_tray_icon();
         state->stop_bg();
         std::string actor = state->get_active_user();
         if (!actor.empty()) {
@@ -684,6 +891,16 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
+  HANDLE single_inst_mutex = CreateMutexW(nullptr, FALSE, L"Local\\CLIENIX_SINGLE_INSTANCE_V1");
+  if (single_inst_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+    HWND existing = FindWindowW(L"CLIENIX_MAIN_WND", nullptr);
+    if (existing) {
+      PostMessageW(existing, WM_CLIENIX_SHOW_WINDOW, 0, 0);
+      SetForegroundWindow(existing);
+      CloseHandle(single_inst_mutex);
+      return 0;
+    }
+  }
   HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   enable_dpi_awareness_safely();
   append_startup_log("CLIENIX startup begin (version=" + std::string(CLIENIX_APP_VERSION) + ", com=" + format_hr_hex(com_hr) + ")");
@@ -737,6 +954,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     CoTaskMemFree(wv2_ver);
 
     std::string theme = state.db.get_ui_prefs().get("theme").as_string("light");
+    state.run_in_background.store(state.db.get_ui_prefs().get("run_in_background").as_bool(true));
     state.start_bg();
 
     bg_brush = CreateSolidBrush(CLIENIX_BOOT_BG);
@@ -769,12 +987,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
       state.stop_bg();
       state.db.shutdown();
       if (bg_brush) DeleteObject(bg_brush);
+      if (single_inst_mutex) CloseHandle(single_inst_mutex);
       CoUninitialize();
       return 1;
     }
 
     state.hwnd = hwnd;
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
+    state.add_tray_icon(hInstance);
     SetTimer(hwnd, TIMER_STARTUP_BACKUP, 4000, nullptr);
     SetTimer(hwnd, TIMER_AUTOBACKUP, 30 * 60 * 1000, nullptr);
     SetTimer(hwnd, TIMER_UPDATE_CHECK, 2 * 60 * 60 * 1000, nullptr);
@@ -943,6 +1163,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     }
 
                     if (method == "save_ui_prefs") {
+                      if (p.is_object() && p.contains("run_in_background")) {
+                        state.run_in_background.store(p.get("run_in_background").as_bool(true));
+                      }
                       state.enqueue_bg([&state, p]() {
                         clienix::JsonValue prefs = state.db.get_ui_prefs();
                         if (p.is_object()) {
@@ -954,6 +1177,25 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                       reply["id"] = id;
                       reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", true}});
                       state.post_json_ui(reply);
+                      return S_OK;
+                    }
+
+                    if (method == "show_tray_balloon") {
+                      state.show_tray_balloon(p.get("title").as_string("CLIENIX"), p.get("message").as_string());
+                      clienix::JsonValue reply = clienix::JsonValue::object();
+                      reply["id"] = id;
+                      reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", true}});
+                      state.post_json_ui(reply);
+                      return S_OK;
+                    }
+
+                    if (method == "exit_app") {
+                      clienix::JsonValue reply = clienix::JsonValue::object();
+                      reply["id"] = id;
+                      reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", true}});
+                      state.post_json_ui(reply);
+                      state.force_quit.store(true);
+                      if (state.hwnd) DestroyWindow(state.hwnd);
                       return S_OK;
                     }
 
@@ -1127,9 +1369,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
       DispatchMessageW(&msg);
     }
 
+    state.remove_tray_icon();
     state.stop_bg();
     state.db.shutdown();
     if (bg_brush) DeleteObject(bg_brush);
+    if (single_inst_mutex) CloseHandle(single_inst_mutex);
     CoUninitialize();
     return static_cast<int>(msg.wParam);
   } catch (const std::exception& ex) {
@@ -1150,6 +1394,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
       MB_ICONERROR | MB_RTLREADING | MB_RIGHT);
   }
   if (bg_brush) DeleteObject(bg_brush);
+  if (single_inst_mutex) CloseHandle(single_inst_mutex);
   CoUninitialize();
   return 1;
 }

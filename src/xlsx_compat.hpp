@@ -743,6 +743,7 @@ struct ImportedClientRow {
   std::string commercial_register;
   std::string national_id;
   std::string address;
+  std::string tax_office;
   std::string activity;
   std::string phone;
   std::string contact_person;
@@ -856,27 +857,28 @@ inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<Import
     "<col min=\"4\" max=\"4\" width=\"18\" customWidth=\"1\"/>"
     "<col min=\"5\" max=\"5\" width=\"18\" customWidth=\"1\"/>"
     "<col min=\"6\" max=\"6\" width=\"20\" customWidth=\"1\"/>"
-    "<col min=\"7\" max=\"7\" width=\"28\" customWidth=\"1\"/>"
+    "<col min=\"7\" max=\"7\" width=\"26\" customWidth=\"1\"/>"
     "<col min=\"8\" max=\"8\" width=\"22\" customWidth=\"1\"/>"
-    "<col min=\"9\" max=\"9\" width=\"18\" customWidth=\"1\"/>"
-    "<col min=\"10\" max=\"10\" width=\"20\" customWidth=\"1\"/>"
-    "<col min=\"11\" max=\"11\" width=\"26\" customWidth=\"1\"/>"
-    "<col min=\"12\" max=\"23\" width=\"26\" customWidth=\"1\"/>"
+    "<col min=\"9\" max=\"9\" width=\"22\" customWidth=\"1\"/>"
+    "<col min=\"10\" max=\"10\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"11\" max=\"11\" width=\"20\" customWidth=\"1\"/>"
+    "<col min=\"12\" max=\"12\" width=\"26\" customWidth=\"1\"/>"
+    "<col min=\"13\" max=\"24\" width=\"26\" customWidth=\"1\"/>"
     "</cols>"
     "<sheetData>";
 
   const std::vector<std::string> headers = {
     "اسم العميل", "رقم الفصل (الملف)", "الرقم الفرعي", "رقم التسجيل", "رقم السجل", "الرقم القومي",
-    "العنوان", "النشاط", "رقم التليفون", "المسؤول", "ملاحظات",
+    "العنوان", "المأمورية التابع لها", "النشاط", "رقم التليفون", "المسؤول", "ملاحظات",
     "اسم مستخدم الضرائب العامة", "كلمة سر الضرائب العامة", "بريد الضرائب العامة", "كلمة سر بريد الضرائب العامة",
     "اسم مستخدم الساب", "كلمة سر الساب", "بريد الساب", "كلمة سر بريد الساب",
     "اسم مستخدم الفاتورة الإلكترونية", "كلمة سر الفاتورة الإلكترونية", "بريد الفاتورة الإلكترونية", "كلمة سر بريد الفاتورة الإلكترونية"
   };
 
   auto header_style_for = [](int c) -> const char* {
-    if (c < 11) return "1";
-    if (c < 15) return "3";
-    if (c < 19) return "4";
+    if (c < 12) return "1";
+    if (c < 16) return "3";
+    if (c < 20) return "4";
     return "5";
   };
 
@@ -890,7 +892,7 @@ inline std::vector<uint8_t> generate_clients_xlsx_bytes(const std::vector<Import
   for (const auto& cl : rows) {
     const std::vector<std::string> vals = {
       cl.client_name, cl.file_number, cl.file_sub, cl.tax_number, cl.commercial_register, cl.national_id,
-      cl.address, cl.activity, cl.phone, cl.contact_person, cl.notes,
+      cl.address, cl.tax_office, cl.activity, cl.phone, cl.contact_person, cl.notes,
       cl.tax_portal.portal_user, cl.tax_portal.portal_password, cl.tax_portal.gmail_email, cl.tax_portal.gmail_password,
       cl.sab_portal.portal_user, cl.sab_portal.portal_password, cl.sab_portal.gmail_email, cl.sab_portal.gmail_password,
       cl.einvoice_portal.portal_user, cl.einvoice_portal.portal_password, cl.einvoice_portal.gmail_email, cl.einvoice_portal.gmail_password
@@ -947,18 +949,18 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
 
   const std::string styles = build_clients_workbook_styles_xml();
 
-  // 9 core client columns + 12 electronic portal columns (General Tax, SAB, E-Invoice)
+  // 10 core client columns + 12 electronic portal columns (General Tax, SAB, E-Invoice)
   const std::vector<std::string> headers = {
-    "اسم العميل", "رقم الفصل (الملف)", "الرقم الفرعي", "رقم التسجيل", "رقم السجل", "الرقم القومي", "العنوان", "النشاط", "رقم التليفون",
+    "اسم العميل", "رقم الفصل (الملف)", "الرقم الفرعي", "رقم التسجيل", "رقم السجل", "الرقم القومي", "العنوان", "المأمورية التابع لها", "النشاط", "رقم التليفون",
     "اسم مستخدم الضرائب العامة", "كلمة سر الضرائب العامة", "بريد الضرائب العامة", "كلمة سر بريد الضرائب العامة",
     "اسم مستخدم الساب", "كلمة سر الساب", "بريد الساب", "كلمة سر بريد الساب",
     "اسم مستخدم الفاتورة الإلكترونية", "كلمة سر الفاتورة الإلكترونية", "بريد الفاتورة الإلكترونية", "كلمة سر بريد الفاتورة الإلكترونية"
   };
 
   auto header_style_for = [](int c) -> const char* {
-    if (c < 9) return "1";
-    if (c < 13) return "3";
-    if (c < 17) return "4";
+    if (c < 10) return "1";
+    if (c < 14) return "3";
+    if (c < 18) return "4";
     return "5";
   };
 
@@ -973,10 +975,11 @@ inline std::vector<uint8_t> generate_clients_template_xlsx_bytes() {
     "<col min=\"4\" max=\"4\" width=\"18\" customWidth=\"1\"/>"
     "<col min=\"5\" max=\"5\" width=\"18\" customWidth=\"1\"/>"
     "<col min=\"6\" max=\"6\" width=\"20\" customWidth=\"1\"/>"
-    "<col min=\"7\" max=\"7\" width=\"28\" customWidth=\"1\"/>"
+    "<col min=\"7\" max=\"7\" width=\"26\" customWidth=\"1\"/>"
     "<col min=\"8\" max=\"8\" width=\"22\" customWidth=\"1\"/>"
-    "<col min=\"9\" max=\"9\" width=\"18\" customWidth=\"1\"/>"
-    "<col min=\"10\" max=\"21\" width=\"26\" customWidth=\"1\"/>"
+    "<col min=\"9\" max=\"9\" width=\"22\" customWidth=\"1\"/>"
+    "<col min=\"10\" max=\"10\" width=\"18\" customWidth=\"1\"/>"
+    "<col min=\"11\" max=\"22\" width=\"26\" customWidth=\"1\"/>"
     "</cols>"
     "<sheetData>"
     "<row r=\"1\" ht=\"26\" customHeight=\"1\">";
@@ -1015,6 +1018,7 @@ struct ClientSheetColumnMap {
   int comm = 3;
   int national_id = -1;
   int address = 4;
+  int tax_office = -1;
   int activity = 5;
   int phone = 6;
   int contact = -1;
@@ -1037,7 +1041,7 @@ inline ClientSheetColumnMap detect_client_sheet_columns(const std::vector<std::s
 
   int matched = 0;
   ClientSheetColumnMap det;
-  det.name = det.file = det.file_sub = det.tax = det.comm = det.national_id = det.address = det.activity = det.phone = det.contact = det.notes = -1;
+  det.name = det.file = det.file_sub = det.tax = det.comm = det.national_id = det.address = det.tax_office = det.activity = det.phone = det.contact = det.notes = -1;
   for (int i = 0; i < static_cast<int>(header.size()); ++i) {
     const std::string& h = header[static_cast<size_t>(i)];
 
@@ -1047,8 +1051,9 @@ inline ClientSheetColumnMap detect_client_sheet_columns(const std::vector<std::s
     const bool has_user = match_any(h, {"مستخدم", "user"});
 
     PortalColumnIndices* portal_dst = nullptr;
-    if (match_any(h, {"الضرائب العامة", "ضرائب عامة", "الضرائب", "ضرائب", "tax_portal"}) ||
-        (match_any(h, {"tax"}) && (has_mail || has_pass || has_user))) {
+    if ((match_any(h, {"الضرائب العامة", "ضرائب عامة", "الضرائب", "ضرائب", "tax_portal"}) ||
+         (match_any(h, {"tax"}) && (has_mail || has_pass || has_user))) &&
+        !match_any(h, {"مأمورية", "المأمورية", "tax_office", "tax office"})) {
       portal_dst = &det.tax_portal;
     } else if (match_any(h, {"الساب", "ساب", "sab", "sap"})) {
       portal_dst = &det.sab_portal;
@@ -1082,6 +1087,7 @@ inline ClientSheetColumnMap detect_client_sheet_columns(const std::vector<std::s
     if (det.name < 0 && match_any(h, {"اسم العميل", "العميل", "client_name", "name"})) { det.name = i; ++matched; }
     else if (det.file_sub < 0 && match_any(h, {"الرقم الفرعي", "رقم فرعي", "الفرعي", "فرعي", "file_sub", "sub"})) { det.file_sub = i; ++matched; }
     else if (det.file < 0 && match_any(h, {"رقم الفصل", "فصل", "رقم الملف", "الملف", "file_number", "file"})) { det.file = i; ++matched; }
+    else if (det.tax_office < 0 && match_any(h, {"المأمورية التابع لها", "المأمورية", "مأمورية", "مامورية", "tax_office", "tax office"})) { det.tax_office = i; ++matched; }
     else if (det.tax < 0 && match_any(h, {"رقم التسجيل", "التسجيل الضريبي", "الضريبي", "tax"})) { det.tax = i; ++matched; }
     else if (det.comm < 0 && match_any(h, {"رقم السجل", "السجل التجاري", "السجل", "commercial"})) { det.comm = i; ++matched; }
     else if (det.national_id < 0 && match_any(h, {"الرقم القومي", "الرقم القومى", "رقم قومي", "رقم قومى", "قومي", "قومى", "national_id", "national id"})) { det.national_id = i; ++matched; }
@@ -1111,6 +1117,7 @@ inline ImportedClientRow map_client_row(const std::vector<std::string>& cols, co
   r.commercial_register = get(m.comm);
   r.national_id = get(m.national_id);
   r.address = get(m.address);
+  r.tax_office = get(m.tax_office);
   r.activity = get(m.activity);
   r.phone = get(m.phone);
   r.contact_person = get(m.contact);

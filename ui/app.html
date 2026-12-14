@@ -7,6 +7,7 @@
   <style>html,body{background:#071934;margin:0;height:100%;}</style>
   <link rel="stylesheet" href="theme.css" />
   <link rel="stylesheet" href="icons.css" />
+  <style id="clx-print-dynamic-style"></style>
 <script src="/_aistudio-iframe.js?v=b4dec409"></script></head>
 <body>
   <!-- LOGIN VIEW -->
@@ -130,6 +131,11 @@
           <span id="update-available-ver"></span>
         </button>
 
+        <button type="button" class="clx-notif-bell-btn" id="notif-bell-btn" title="نافذة إشعارات التعديلات والملفات المرفوعة" aria-label="إشعارات التعديلات">
+          <span class="clx-ico"><svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span>
+          <span id="notif-badge" class="clx-notif-badge hidden">0</span>
+        </button>
+
         <button type="button" class="clx-theme-toggle" id="app-theme-toggle" title="الوضع الليلي والنهاري" aria-label="الوضع الليلي والنهاري">
           <span class="clx-theme-knob">☀</span>
         </button>
@@ -185,6 +191,23 @@
       <main class="clx-main" id="workspace-main"></main>
     </div>
   </section>
+
+  <aside id="clx-notif-drawer" class="clx-notif-drawer hidden" aria-label="نافذة التعديلات والإشعارات">
+    <div class="clx-notif-drawer-head">
+      <div>
+        <div class="clx-notif-drawer-title">إشعارات التعديلات والملفات</div>
+        <div class="clx-notif-drawer-sub">تظهر تلقائيًا لجميع المستخدمين النشطين</div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button type="button" class="clx-btn clx-btn-secondary" id="notif-clear-btn" style="padding:5px 10px;font-size:12px;">مسح</button>
+        <button type="button" class="clx-btn clx-btn-secondary" id="notif-close-btn" style="padding:5px 10px;font-size:12px;">✕</button>
+      </div>
+    </div>
+    <div id="clx-notif-list" class="clx-notif-list">
+      <div class="clx-notif-empty">لا توجد إشعارات جديدة حتى الآن.</div>
+    </div>
+  </aside>
+  <div id="clx-live-notif-stack" class="clx-live-notif-stack" aria-live="polite"></div>
 
   <div id="clx-pdf-export-sheet" class="clx-pdf-export-sheet"></div>
   <div id="modal-root"></div>

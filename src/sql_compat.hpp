@@ -153,6 +153,14 @@ inline std::vector<std::string> sqlite_schema_statements() {
     "can_upload INTEGER NOT NULL DEFAULT 1,"
     "client_scope TEXT NOT NULL DEFAULT 'all',"
     "is_active INTEGER NOT NULL DEFAULT 1,"
+    "can_view_phone INTEGER NOT NULL DEFAULT 1,"
+    "can_view_national_id INTEGER NOT NULL DEFAULT 1,"
+    "can_view_tax_number INTEGER NOT NULL DEFAULT 1,"
+    "can_view_commercial_register INTEGER NOT NULL DEFAULT 1,"
+    "can_view_address INTEGER NOT NULL DEFAULT 1,"
+    "can_view_tax_office INTEGER NOT NULL DEFAULT 1,"
+    "can_view_portals INTEGER NOT NULL DEFAULT 1,"
+    "can_view_reports INTEGER NOT NULL DEFAULT 1,"
     "avatar_b64 TEXT NOT NULL DEFAULT '')",
 
     "CREATE TABLE IF NOT EXISTS clients ("
@@ -167,6 +175,7 @@ inline std::vector<std::string> sqlite_schema_statements() {
     "phone TEXT NOT NULL DEFAULT '',"
     "contact_person TEXT NOT NULL DEFAULT '',"
     "address TEXT NOT NULL DEFAULT '',"
+    "tax_office TEXT NOT NULL DEFAULT '',"
     "notes TEXT NOT NULL DEFAULT '',"
     "archived INTEGER NOT NULL DEFAULT 0,"
     "is_vat INTEGER NOT NULL DEFAULT 0,"

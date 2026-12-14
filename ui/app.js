@@ -6,6 +6,7 @@
     { key: 'tax_number', label: 'التسجيل الضريبي' },
     { key: 'commercial_register', label: 'السجل التجاري' },
     { key: 'national_id', label: 'الرقم القومي' },
+    { key: 'tax_office', label: 'المأمورية التابع لها' },
     { key: 'activity', label: 'النشاط' },
     { key: 'phone', label: 'رقم التليفون' },
     { key: 'address', label: 'العنوان' },
@@ -22,6 +23,8 @@
     nav: 'clients',
     clients: [],
     clientsVisibleLimit: CLIENT_PAGE_STEP,
+    selectedClientId: null,
+    runInBackground: true,
     customColumns: [],
     hiddenColumns: [...DEFAULT_HIDDEN_COLUMNS],
     searchOpen: false,
@@ -30,10 +33,48 @@
     _suppressSortClickUntil: 0,
     updateInfo: null,
     updatePromptDismissedForVersion: null,
+    latestAuditId: 0,
+    syncVersion: '',
+    notifications: [],
+    unreadNotifications: 0,
+    notifDrawerOpen: false,
+    _previewBlobUrl: null,
   };
 
   let workspaceRenderSeq = 0;
   let searchDebounceTimer = 0;
+  let liveSyncTimer = 0;
+
+  function canViewField(fieldKey) {
+    const u = state.user;
+    if (!u) return true;
+    if (u.role === 'admin') return true;
+    const prop = `can_view_${fieldKey}`;
+    if (u[prop] === undefined) return true;
+    return u[prop] === true || Number(u[prop]) === 1;
+  }
+
+  function formatPrintStampText(dateObj = new Date()) {
+    const p = (n) => String(n).padStart(2, '0');
+    const uname = (state.user && state.user.username) ? state.user.username : 'مستخدم';
+    const dStr = `${p(dateObj.getDate())} / ${p(dateObj.getMonth() + 1)} / ${dateObj.getFullYear()}`;
+    const tStr = `${p(dateObj.getHours())}:${p(dateObj.getMinutes())}`;
+    return `طبع بواسطة: ${uname}  |  ${dStr}  |  ${tStr}`;
+  }
+
+  function buildPrintFooterStampHtml(dateObj = new Date()) {
+    return `<div class="clx-print-footer-stamp">${escapeHtml(formatPrintStampText(dateObj))}</div>`;
+  }
+
+  function applyDynamicPrintPageStyle({ paperSize = 'A4', orientation = 'portrait', margin = 'normal' } = {}) {
+    const mCss = margin === 'none'
+      ? '4mm 4mm 12mm 4mm'
+      : (margin === 'narrow' ? '7mm 7mm 13mm 7mm' : '11mm 10mm 14mm 10mm');
+    const st = document.getElementById('clx-print-dynamic-style');
+    if (st) {
+      st.textContent = `@media print { @page { size: ${paperSize} ${orientation}; margin: ${mCss}; } }`;
+    }
+  }
 
   let rpcSeq = 0;
   const pending = new Map();
@@ -136,14 +177,22 @@
   }
 
   function closeModal() {
+    if (state._previewBlobUrl) {
+      try { URL.revokeObjectURL(state._previewBlobUrl); } catch { /* ignore */ }
+      state._previewBlobUrl = null;
+    }
     document.getElementById('modal-root').innerHTML = '';
   }
 
-  function openModal(title, bodyHtml, onMount) {
+  function openModal(title, bodyHtml, onMount, modalExtraClass = '') {
+    if (state._previewBlobUrl) {
+      try { URL.revokeObjectURL(state._previewBlobUrl); } catch { /* ignore */ }
+      state._previewBlobUrl = null;
+    }
     const root = document.getElementById('modal-root');
     root.innerHTML = `
       <div class="clx-modal-backdrop" id="clx-backdrop">
-        <div class="clx-modal" role="dialog" aria-modal="true">
+        <div class="clx-modal ${modalExtraClass}" role="dialog" aria-modal="true">
           <div class="clx-modal-header">
             <h2 class="clx-modal-title">${escapeHtml(title)}</h2>
             <button type="button" class="clx-btn clx-btn-secondary" id="clx-modal-close">إغلاق</button>
@@ -343,7 +392,7 @@
     openModal('استيراد بيانات العملاء من شيت إكسل', `
       <p style="margin:0 0 14px;font-size:13px;line-height:1.7;color:var(--clx-ink-muted);">
         الأعمدة المدعومة في شيت الإكسل (<span dir="ltr">.xlsx</span> أو <span dir="ltr">.csv</span>):
-        <strong style="color:var(--clx-ink);">اسم العميل، رقم الملف، رقم التسجيل، رقم السجل (اختياري)، الرقم القومي، العنوان، النشاط، رقم التليفون</strong>
+        <strong style="color:var(--clx-ink);">اسم العميل، رقم الملف، رقم التسجيل، رقم السجل (اختياري)، الرقم القومي، المأمورية التابع لها، العنوان، النشاط، رقم التليفون</strong>
         بالإضافة إلى بيانات <strong style="color:var(--clx-ink);">المنظومة الإلكترونية (الضرائب العامة، الساب، الفاتورة الإلكترونية: اسم المستخدم، كلمة السر، البريد الإلكتروني، وكلمة سر البريد)</strong>.
       </p>
       <div class="clx-import-grid">
@@ -583,12 +632,16 @@
     });
   }
 
-  async function exportClientsPdfFlow() {
-    const r = await callBackend('list_clients', { archived: false });
-    const rows = (r && r.clients) || state.clients || [];
-    const sheet = document.getElementById('clx-pdf-export-sheet');
+  function buildClientsPrintableHtml(rows) {
     const today = new Date().toISOString().slice(0, 10);
-    sheet.innerHTML = `
+    const vTax = canViewField('tax_number');
+    const vComm = canViewField('commercial_register');
+    const vNat = canViewField('national_id');
+    const vOffice = canViewField('tax_office');
+    const vAddr = canViewField('address');
+    const vPhone = canViewField('phone');
+
+    return `
       <div class="clx-pdf-header">
         <div>
           <h2 style="margin:0 0 4px;">CLIENIX — كشف بيانات العملاء</h2>
@@ -603,12 +656,13 @@
             <th>اسم العميل</th>
             <th>رقم الفصل</th>
             <th>الرقم الفرعي</th>
-            <th>رقم التسجيل</th>
-            <th>رقم السجل</th>
-            <th>الرقم القومي</th>
-            <th>العنوان</th>
+            ${vTax ? '<th>رقم التسجيل</th>' : ''}
+            ${vComm ? '<th>رقم السجل</th>' : ''}
+            ${vNat ? '<th>الرقم القومي</th>' : ''}
+            ${vOffice ? '<th>المأمورية التابع لها</th>' : ''}
+            ${vAddr ? '<th>العنوان</th>' : ''}
             <th>النشاط</th>
-            <th>رقم التليفون</th>
+            ${vPhone ? '<th>رقم التليفون</th>' : ''}
           </tr>
         </thead>
         <tbody>
@@ -618,18 +672,27 @@
               <td>${escapeHtml(c.client_name)}</td>
               <td dir="ltr">${escapeHtml(c.file_number)}</td>
               <td dir="ltr">${escapeHtml(c.file_sub)}</td>
-              <td dir="ltr">${escapeHtml(c.tax_number)}</td>
-              <td dir="ltr">${escapeHtml(c.commercial_register)}</td>
-              <td dir="ltr">${escapeHtml(c.national_id)}</td>
-              <td>${escapeHtml(c.address)}</td>
+              ${vTax ? `<td dir="ltr">${escapeHtml(c.tax_number)}</td>` : ''}
+              ${vComm ? `<td dir="ltr">${escapeHtml(c.commercial_register)}</td>` : ''}
+              ${vNat ? `<td dir="ltr">${escapeHtml(c.national_id)}</td>` : ''}
+              ${vOffice ? `<td>${escapeHtml(c.tax_office)}</td>` : ''}
+              ${vAddr ? `<td>${escapeHtml(c.address)}</td>` : ''}
               <td>${escapeHtml(c.activity)}</td>
-              <td dir="ltr">${escapeHtml(c.phone)}</td>
+              ${vPhone ? `<td dir="ltr">${escapeHtml(c.phone)}</td>` : ''}
             </tr>
           `).join('')}
         </tbody>
       </table>`;
+  }
 
-    if (window.chrome && window.chrome.webview) {
+  async function printClientsSheetOrPdf(asPdf = true, printOpts = { paperSize: 'A4', orientation: 'landscape', margin: 'normal', showStamp: true }) {
+    const r = await callBackend('list_clients', { archived: state.nav === 'archive' });
+    const rows = sortClientsList((r && r.clients) || state.clients || [], state.sort);
+    const sheet = document.getElementById('clx-pdf-export-sheet');
+    applyDynamicPrintPageStyle(printOpts);
+    sheet.innerHTML = buildClientsPrintableHtml(rows) + (printOpts.showStamp !== false ? buildPrintFooterStampHtml() : '');
+
+    if (asPdf && window.chrome && window.chrome.webview) {
       const res = await callBackend('export_clients_pdf', {});
       sheet.innerHTML = '';
       if (!res.cancelled) {
@@ -639,6 +702,19 @@
       window.print();
       sheet.innerHTML = '';
     }
+  }
+
+  async function exportClientsPdfFlow() {
+    await printClientsSheetOrPdf(true);
+  }
+
+  async function openClientsPrintPreview() {
+    const rows = getFilteredClients();
+    openPrintPreviewModal({
+      title: 'عرض للطباعة — كشف العملاء',
+      defaultOrientation: 'landscape',
+      htmlBuilder: () => buildClientsPrintableHtml(rows),
+    });
   }
 
   function openSettingsModal() {
@@ -654,6 +730,18 @@
             </div>
           </div>
         ` : ''}
+
+        <div class="clx-settings-card">
+          <div class="clx-settings-card-title">التشغيل في الخلفية والنظام</div>
+          <div class="clx-settings-card-desc">عند التفعيل، يتم تصغير البرنامج إلى شريط المهام في الخلفية عند الضغط على إغلاق النافذة مع استمرار استلام الإشعارات والتنبيهات.</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+            <label class="clx-check-label">
+              <input type="checkbox" id="set-bg-chk" ${state.runInBackground ? 'checked' : ''} />
+              <span>تشغيل البرنامج في الخلفية عند الإغلاق</span>
+            </label>
+            <button type="button" class="clx-btn clx-btn-danger" id="set-exit-app-btn" style="padding:6px 12px;font-size:12px;">إغلاق البرنامج نهائيًا</button>
+          </div>
+        </div>
 
         <div class="clx-settings-card">
           <div class="clx-settings-card-title">النسخ الاحتياطي الكامل (.zip) والاستعادة</div>
@@ -672,11 +760,12 @@
         </div>
 
         <div class="clx-settings-card">
-          <div class="clx-settings-card-title">تصدير بيانات العملاء</div>
-          <div class="clx-settings-card-desc">تصدير سجل العملاء بصيغ CSV أو Excel (.xlsx) أو مستند PDF للطباعة والمراجعة.</div>
+          <div class="clx-settings-card-title">تصدير والطباعة للعملاء</div>
+          <div class="clx-settings-card-desc">تصدير سجل العملاء بصيغ CSV أو Excel (.xlsx) أو مستند PDF أو العرض وتنسيق الطباعة.</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="clx-btn clx-btn-secondary" id="set-export-csv-btn">تصدير CSV</button>
             <button type="button" class="clx-btn clx-btn-emerald" id="set-export-xlsx-btn">تصدير Excel (.xlsx)</button>
+            <button type="button" class="clx-btn clx-btn-secondary" id="set-print-preview-btn">عرض للطباعة</button>
             <button type="button" class="clx-btn clx-btn-primary" id="set-export-pdf-btn">تصدير PDF</button>
           </div>
         </div>
@@ -689,6 +778,16 @@
           openNetworkDialog();
         };
       }
+      document.getElementById('set-bg-chk').onchange = async (e) => {
+        state.runInBackground = Boolean(e.target.checked);
+        await callBackend('save_ui_prefs', { run_in_background: state.runInBackground });
+        showToast(state.runInBackground ? 'تم تفعيل التشغيل في الخلفية عند إغلاق النافذة.' : 'سيتم إغلاق البرنامج بالكامل عند إغلاق النافذة.');
+      };
+      document.getElementById('set-exit-app-btn').onclick = () => {
+        askConfirm('إغلاق البرنامج نهائيًا', 'هل تريد إغلاق برنامج CLIENIX بالكامل من الخلفية؟', 'إغلاق نهائي', async () => {
+          await callBackend('exit_app', {});
+        });
+      };
       document.getElementById('set-backup-btn').onclick = () => {
         closeModal();
         openBackupModal();
@@ -710,6 +809,10 @@
       document.getElementById('set-export-xlsx-btn').onclick = async () => {
         const res = await callBackend('export_clients_xlsx', {});
         if (!res.cancelled) showToast(res.ok ? 'تم تصدير ملف Excel (.xlsx) بنجاح.' : (res.error || 'تعذر تصدير Excel.'));
+      };
+      document.getElementById('set-print-preview-btn').onclick = () => {
+        closeModal();
+        void openClientsPrintPreview();
       };
       document.getElementById('set-export-pdf-btn').onclick = () => exportClientsPdfFlow();
     });
@@ -805,38 +908,232 @@
     if (!r || !r.ok) showToast((r && r.error) || 'تعذر فتح الملف.');
   }
 
-  async function openPrintDialog(docId) {
-    const r = await callBackend('list_printers', {});
-    const printers = (r && r.printers) || [];
-    const def = (r && r.default) || '';
-    openModal('طباعة المستند', `
-      ${printers.length === 0
-        ? '<p style="margin:0 0 10px;">لا توجد طابعات معرّفة على هذا الجهاز. يمكنك فتح الملف وطباعته من البرنامج المخصص له.</p>'
-        : `<div class="clx-field"><label for="pr-sel">اختر الطابعة</label>
-            <select id="pr-sel" class="clx-select">
-              ${printers.map((n) => `<option value="${escapeHtml(n)}" ${n === def ? 'selected' : ''}>${escapeHtml(n)}${n === def ? ' (الافتراضية)' : ''}</option>`).join('')}
-            </select></div>`}
-      <div id="pr-msg" style="margin-top:8px;font-size:13px;font-weight:600;color:var(--clx-rose);"></div>
-      <div class="clx-modal-footer">
-        <button type="button" class="clx-btn clx-btn-secondary" id="pr-open-btn">فتح الملف</button>
-        ${printers.length ? '<button type="button" class="clx-btn clx-btn-primary" id="pr-print-btn">طباعة</button>' : ''}
+  function decodeBase64ToBlobUrl(b64, mime) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: mime || 'application/octet-stream' });
+    return URL.createObjectURL(blob);
+  }
+
+  async function openPrintPreviewModal({ title = 'عرض وتنسيق للطباعة', docId = 0, defaultOrientation = 'portrait', htmlBuilder = null }) {
+    let previewRes = null;
+    let printersRes = { printers: [], default: '' };
+    if (docId > 0) {
+      [previewRes, printersRes] = await Promise.all([
+        callBackend('get_document_preview', { doc_id: docId }),
+        callBackend('list_printers', {}),
+      ]);
+    }
+    const printers = (printersRes && printersRes.printers) || [];
+    const defPrinter = (printersRes && printersRes.default) || '';
+    const stampText = formatPrintStampText();
+
+    openModal(title, `
+      <div class="clx-print-preview-layout">
+        <div class="clx-print-controls">
+          <div style="font-weight:800;font-size:14px;">إعدادات التنسيق قبل الطباعة</div>
+          <div class="clx-field">
+            <label for="pp-paper">حجم الورق</label>
+            <select id="pp-paper" class="clx-select">
+              <option value="A4" selected>A4 قياسي</option>
+              <option value="A5">A5 متوسط</option>
+              <option value="Letter">Letter</option>
+            </select>
+          </div>
+          <div class="clx-field">
+            <label for="pp-orient">اتجاه الصفحة</label>
+            <select id="pp-orient" class="clx-select">
+              <option value="portrait" ${defaultOrientation === 'portrait' ? 'selected' : ''}>طولي (Portrait)</option>
+              <option value="landscape" ${defaultOrientation === 'landscape' ? 'selected' : ''}>عرضي (Landscape)</option>
+            </select>
+          </div>
+          <div class="clx-field">
+            <label for="pp-margin">الهوامش</label>
+            <select id="pp-margin" class="clx-select">
+              <option value="normal" selected>هوامش قياسية</option>
+              <option value="narrow">هوامش ضيقة</option>
+              <option value="none">بدون هوامش</option>
+            </select>
+          </div>
+          <div class="clx-field">
+            <label for="pp-scale">مقياس الرسم / التكبير</label>
+            <select id="pp-scale" class="clx-select">
+              <option value="1" selected>100% (الحجم الطبيعي)</option>
+              <option value="0.9">90%</option>
+              <option value="0.8">80%</option>
+              <option value="0.7">70% (احتواء واسع)</option>
+            </select>
+          </div>
+          <label class="clx-check-label" style="font-size:12px;">
+            <input type="checkbox" id="pp-stamp-chk" checked />
+            <span>إظهار تذييل الطباعة (المستخدم والتاريخ والساعة يسارًا)</span>
+          </label>
+          ${docId > 0 && printers.length ? `
+            <div class="clx-field" style="margin-top:6px;">
+              <label for="pp-printer-sel">الطابعة للطباعة المباشرة</label>
+              <select id="pp-printer-sel" class="clx-select">
+                ${printers.map((n) => `<option value="${escapeHtml(n)}" ${n === defPrinter ? 'selected' : ''}>${escapeHtml(n)}${n === defPrinter ? ' (الافتراضية)' : ''}</option>`).join('')}
+              </select>
+            </div>
+          ` : ''}
+          <div id="pp-msg" style="font-size:12px;font-weight:700;color:var(--clx-rose);"></div>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:auto;">
+            ${(htmlBuilder || (previewRes && previewRes.ok && (previewRes.kind === 'image' || previewRes.kind === 'text')))
+              ? `<button type="button" class="clx-btn clx-btn-primary" id="pp-print-btn">طباعة الآن</button>
+                 <button type="button" class="clx-btn clx-btn-emerald" id="pp-pdf-btn">حفظ كملف PDF</button>`
+              : ''}
+            ${docId > 0 && printers.length ? `<button type="button" class="clx-btn clx-btn-primary" id="pp-direct-print-btn">طباعة مباشرة على الطابعة</button>` : ''}
+            ${docId > 0 ? `<button type="button" class="clx-btn clx-btn-secondary" id="pp-open-ext-btn">فتح بالبرنامج الخارجي</button>` : ''}
+          </div>
+        </div>
+
+        <div class="clx-print-canvas-wrap">
+          <div id="pp-paper-sheet" class="clx-print-paper orient-${defaultOrientation}">
+            <div id="pp-paper-inner"></div>
+            <div id="pp-paper-stamp" class="clx-print-paper-stamp">${escapeHtml(stampText)}</div>
+          </div>
+        </div>
       </div>
     `, () => {
-      document.getElementById('pr-open-btn').onclick = () => { closeModal(); void openDocument(docId); };
-      const pb = document.getElementById('pr-print-btn');
-      if (pb) {
-        pb.onclick = async () => {
-          const printer = document.getElementById('pr-sel').value;
+      const paperSel = document.getElementById('pp-paper');
+      const orientSel = document.getElementById('pp-orient');
+      const marginSel = document.getElementById('pp-margin');
+      const scaleSel = document.getElementById('pp-scale');
+      const stampChk = document.getElementById('pp-stamp-chk');
+      const sheetEl = document.getElementById('pp-paper-sheet');
+      const innerEl = document.getElementById('pp-paper-inner');
+      const stampEl = document.getElementById('pp-paper-stamp');
+
+      let printableInnerHtml = '';
+      if (htmlBuilder) {
+        printableInnerHtml = htmlBuilder();
+        innerEl.innerHTML = printableInnerHtml;
+      } else if (docId > 0) {
+        if (!previewRes || !previewRes.ok) {
+          innerEl.innerHTML = `<div class="clx-error-banner">${escapeHtml((previewRes && previewRes.error) || 'تعذرت معاينة المستند.')}</div>`;
+        } else if (previewRes.kind === 'image') {
+          const srcUrl = `data:${previewRes.mime || 'image/png'};base64,${previewRes.data_b64 || ''}`;
+          printableInnerHtml = `
+            <div class="clx-pdf-header">
+              <strong>${escapeHtml(previewRes.filename || 'مستند مصوّر')}</strong>
+              <span dir="ltr" style="font-size:11px;color:#475569;">${escapeHtml(new Date().toISOString().slice(0, 10))}</span>
+            </div>
+            <img src="${srcUrl}" class="clx-print-img-preview" style="max-width:100%;height:auto;display:block;margin:0 auto;" alt="${escapeHtml(previewRes.filename || '')}" />`;
+          innerEl.innerHTML = printableInnerHtml;
+        } else if (previewRes.kind === 'text') {
+          printableInnerHtml = `
+            <div class="clx-pdf-header">
+              <strong>${escapeHtml(previewRes.filename || 'مستند نصي')}</strong>
+              <span dir="ltr" style="font-size:11px;color:#475569;">${escapeHtml(new Date().toISOString().slice(0, 10))}</span>
+            </div>
+            <pre style="white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.7;margin:0;color:#0b2247;">${escapeHtml(previewRes.text || '')}</pre>`;
+          innerEl.innerHTML = printableInnerHtml;
+        } else if (previewRes.kind === 'pdf') {
+          state._previewBlobUrl = decodeBase64ToBlobUrl(previewRes.data_b64 || '', 'application/pdf');
+          innerEl.innerHTML = `
+            <div class="clx-pdf-header">
+              <strong>${escapeHtml(previewRes.filename || 'ملف PDF')}</strong>
+              <span style="font-size:11px;color:#475569;">استخدم زر الطباعة في المعاينة أو «طباعة مباشرة على الطابعة»</span>
+            </div>
+            <iframe class="clx-print-pdf-frame" src="${state._previewBlobUrl}#toolbar=1&navpanes=0" title="معاينة PDF"></iframe>`;
+        } else {
+          innerEl.innerHTML = `
+            <div style="padding:32px 20px;text-align:center;">
+              <h3 style="margin:0 0 8px;">${escapeHtml(previewRes.filename || 'ملف مستند')}</h3>
+              <p style="margin:0 0 12px;color:#475569;font-size:13px;">${escapeHtml(previewRes.note || `هذا الملف بصيغة (${previewRes.ext || ''}) ويُعرض في برنامجه المخصص أو يُرسل مباشرة للطابعة.`)}</p>
+              <span class="clx-badge clx-badge-cyan" dir="ltr">${Math.max(1, Math.round(Number(previewRes.size_bytes || 0) / 1024))} KB</span>
+            </div>`;
+        }
+      }
+
+      const syncPreviewLayout = () => {
+        const orient = orientSel.value;
+        const margin = marginSel.value;
+        const scale = Number(scaleSel.value || 1);
+        sheetEl.className = `clx-print-paper orient-${orient} ${margin === 'narrow' ? 'margin-narrow' : (margin === 'none' ? 'margin-none' : '')}`;
+        sheetEl.style.transform = scale === 1 ? 'none' : `scale(${scale})`;
+        stampEl.classList.toggle('hidden', !stampChk.checked);
+      };
+      paperSel.onchange = syncPreviewLayout;
+      orientSel.onchange = syncPreviewLayout;
+      marginSel.onchange = syncPreviewLayout;
+      scaleSel.onchange = syncPreviewLayout;
+      stampChk.onchange = syncPreviewLayout;
+      syncPreviewLayout();
+
+      const prepareExportSheet = () => {
+        const scale = Number(scaleSel.value || 1);
+        applyDynamicPrintPageStyle({
+          paperSize: paperSel.value,
+          orientation: orientSel.value,
+          margin: marginSel.value,
+        });
+        const exportSheet = document.getElementById('clx-pdf-export-sheet');
+        exportSheet.innerHTML = `
+          <div style="${scale !== 1 ? `zoom:${scale};` : ''}">${printableInnerHtml}</div>
+          ${stampChk.checked ? buildPrintFooterStampHtml() : ''}`;
+        return exportSheet;
+      };
+
+      const printBtn = document.getElementById('pp-print-btn');
+      if (printBtn) {
+        printBtn.onclick = () => {
+          const exportSheet = prepareExportSheet();
+          closeModal();
+          window.setTimeout(() => {
+            window.print();
+            exportSheet.innerHTML = '';
+          }, 80);
+        };
+      }
+
+      const pdfBtn = document.getElementById('pp-pdf-btn');
+      if (pdfBtn) {
+        pdfBtn.onclick = async () => {
+          const exportSheet = prepareExportSheet();
+          if (window.chrome && window.chrome.webview) {
+            const res = await callBackend('export_clients_pdf', {});
+            exportSheet.innerHTML = '';
+            if (!res.cancelled) {
+              if (res.ok) closeModal();
+              showToast(res.ok ? 'تم حفظ ملف PDF بنجاح.' : (res.error || 'تعذر حفظ PDF.'));
+            }
+          } else {
+            closeModal();
+            window.print();
+            exportSheet.innerHTML = '';
+          }
+        };
+      }
+
+      const directBtn = document.getElementById('pp-direct-print-btn');
+      if (directBtn) {
+        directBtn.onclick = async () => {
+          const ps = document.getElementById('pp-printer-sel');
+          const printer = ps ? ps.value : '';
           const res = await callBackend('print_document', { doc_id: docId, printer });
           if (res && res.ok) {
             closeModal();
             showToast('تم إرسال المستند إلى الطابعة.');
           } else {
-            document.getElementById('pr-msg').textContent = (res && res.error) || 'تعذرت الطباعة.';
+            document.getElementById('pp-msg').textContent = (res && res.error) || 'تعذرت الطباعة.';
           }
         };
       }
-    });
+
+      const openExtBtn = document.getElementById('pp-open-ext-btn');
+      if (openExtBtn) {
+        openExtBtn.onclick = () => {
+          closeModal();
+          void openDocument(docId);
+        };
+      }
+    }, 'clx-modal-xl');
+  }
+
+  async function openPrintDialog(docId) {
+    await openPrintPreviewModal({ title: 'عرض وتنسيق المستند قبل الطباعة', docId });
   }
 
   function formatSystemNowLabel() {
@@ -1133,12 +1430,27 @@
           </select>
         </div>
         <div class="clx-field clx-col-span-2" id="um-perms">
-          <label>تحديد خصائص وصلاحيات المستخدم</label>
-          <div style="display:flex;gap:16px;flex-wrap:wrap;">
-            <label class="clx-check-label"><input type="checkbox" id="um-add" ${(!isEdit || Number(u.can_add) === 1 || u.can_add === true) ? 'checked' : ''} /> <span>إضافة</span></label>
-            <label class="clx-check-label"><input type="checkbox" id="um-edit" ${(!isEdit || Number(u.can_edit) === 1 || u.can_edit === true) ? 'checked' : ''} /> <span>تعديل</span></label>
-            <label class="clx-check-label"><input type="checkbox" id="um-del" ${(Number(u.can_delete) === 1 || u.can_delete === true) ? 'checked' : ''} /> <span>حذف</span></label>
-            <label class="clx-check-label"><input type="checkbox" id="um-upload" ${(!isEdit || Number(u.can_upload) === 1 || u.can_upload === true) ? 'checked' : ''} /> <span>رفع مستندات</span></label>
+          <div class="clx-perm-section" style="margin-bottom:10px;">
+            <label style="font-weight:700;">صلاحيات التشغيل الأساسية</label>
+            <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:8px;">
+              <label class="clx-check-label"><input type="checkbox" id="um-add" ${(!isEdit || Number(u.can_add) === 1 || u.can_add === true) ? 'checked' : ''} /> <span>إضافة</span></label>
+              <label class="clx-check-label"><input type="checkbox" id="um-edit" ${(!isEdit || Number(u.can_edit) === 1 || u.can_edit === true) ? 'checked' : ''} /> <span>تعديل</span></label>
+              <label class="clx-check-label"><input type="checkbox" id="um-del" ${(Number(u.can_delete) === 1 || u.can_delete === true) ? 'checked' : ''} /> <span>حذف</span></label>
+              <label class="clx-check-label"><input type="checkbox" id="um-upload" ${(!isEdit || Number(u.can_upload) === 1 || u.can_upload === true) ? 'checked' : ''} /> <span>رفع مستندات</span></label>
+            </div>
+          </div>
+          <div class="clx-perm-section">
+            <label style="font-weight:700;">البيانات التي يمكن الاطلاع عليها</label>
+            <div class="clx-perm-grid">
+              <label class="clx-check-label"><input type="checkbox" id="um-view-phone" ${(!isEdit || u.can_view_phone === undefined || Number(u.can_view_phone) === 1 || u.can_view_phone === true) ? 'checked' : ''} /> <span>رقم التليفون</span></label>
+              <label class="clx-check-label"><input type="checkbox" id="um-view-nat" ${(!isEdit || u.can_view_national_id === undefined || Number(u.can_view_national_id) === 1 || u.can_view_national_id === true) ? 'checked' : ''} /> <span>الرقم القومي</span></label>
+              <label class="clx-check-label"><input type="checkbox" id="um-view-tax" ${(!isEdit || u.can_view_tax_number === undefined || Number(u.can_view_tax_number) === 1 || u.can_view_tax_number === true) ? 'checked' : ''} /> <span>التسجيل الضريبي</span></label>
+              <label class="clx-check-label"><input type="checkbox" id="um-view-comm" ${(!isEdit || u.can_view_commercial_register === undefined || Number(u.can_view_commercial_register) === 1 || u.can_view_commercial_register === true) ? 'checked' : ''} /> <span>السجل التجاري</span></label>
+              <label class="clx-check-label"><input type="checkbox" id="um-view-addr" ${(!isEdit || u.can_view_address === undefined || Number(u.can_view_address) === 1 || u.can_view_address === true) ? 'checked' : ''} /> <span>العنوان</span></label>
+              <label class="clx-check-label"><input type="checkbox" id="um-view-tax-office" ${(!isEdit || u.can_view_tax_office === undefined || Number(u.can_view_tax_office) === 1 || u.can_view_tax_office === true) ? 'checked' : ''} /> <span>المأمورية التابع لها</span></label>
+              <label class="clx-check-label"><input type="checkbox" id="um-view-portals" ${(!isEdit || u.can_view_portals === undefined || Number(u.can_view_portals) === 1 || u.can_view_portals === true) ? 'checked' : ''} /> <span>المنظومة الإلكترونية</span></label>
+              <label class="clx-check-label"><input type="checkbox" id="um-view-reports" ${(!isEdit || u.can_view_reports === undefined || Number(u.can_view_reports) === 1 || u.can_view_reports === true) ? 'checked' : ''} /> <span>تقارير العميل</span></label>
+            </div>
           </div>
         </div>
         <div class="clx-field clx-col-span-2 hidden" id="um-clients-box">
@@ -1210,6 +1522,14 @@
           can_edit: document.getElementById('um-edit').checked,
           can_delete: document.getElementById('um-del').checked,
           can_upload: document.getElementById('um-upload').checked,
+          can_view_phone: document.getElementById('um-view-phone').checked,
+          can_view_national_id: document.getElementById('um-view-nat').checked,
+          can_view_tax_number: document.getElementById('um-view-tax').checked,
+          can_view_commercial_register: document.getElementById('um-view-comm').checked,
+          can_view_address: document.getElementById('um-view-addr').checked,
+          can_view_tax_office: document.getElementById('um-view-tax-office').checked,
+          can_view_portals: document.getElementById('um-view-portals').checked,
+          can_view_reports: document.getElementById('um-view-reports').checked,
         };
         const res = await callBackend(isEdit ? 'update_user' : 'add_user', payload);
         if (res && res.ok) {
@@ -1345,9 +1665,22 @@
       const mainSub = normalizeDigits(c.file_sub || '').trim();
       if (mainSub) return mainSub;
       const extras = getClientExtraSubfiles(c);
-      return extras.length ? normalizeDigits(extras.map((f) => f.file_number).join(' ')).trim() : '';
+      return extras.length ? normalizeDigits(extras.map((f) => f.file_sub || f.file_number).join(' ')).trim() : '';
     }
     return normalizeDigits(c[key] || '').trim();
+  }
+
+  function cmpSortValues(va, vb, factor) {
+    if (!va && !vb) return 0;
+    if (!va) return 1;
+    if (!vb) return -1;
+    if (/^\d+$/.test(va) && /^\d+$/.test(vb)) {
+      const na = Number(va);
+      const nb = Number(vb);
+      if (na !== nb) return (na - nb) * factor;
+    }
+    const cmp = CLIENT_COLLATOR.compare(va, vb);
+    return cmp !== 0 ? cmp * factor : 0;
   }
 
   function sortClientsList(rows, sortState) {
@@ -1355,13 +1688,24 @@
     const { key, dir } = sortState;
     const factor = dir === 'desc' ? -1 : 1;
     return [...rows].sort((a, b) => {
+      if (key === 'file_combined' || key === 'file_number') {
+        const c1 = cmpSortValues(getClientSortValue(a, 'file_number'), getClientSortValue(b, 'file_number'), factor);
+        if (c1 !== 0) return c1;
+        const c2 = cmpSortValues(getClientSortValue(a, 'file_sub'), getClientSortValue(b, 'file_sub'), factor);
+        if (c2 !== 0) return c2;
+        return Number(a.id || 0) - Number(b.id || 0);
+      }
+      if (key === 'file_sub') {
+        const c1 = cmpSortValues(getClientSortValue(a, 'file_sub'), getClientSortValue(b, 'file_sub'), factor);
+        if (c1 !== 0) return c1;
+        const c2 = cmpSortValues(getClientSortValue(a, 'file_number'), getClientSortValue(b, 'file_number'), factor);
+        if (c2 !== 0) return c2;
+        return Number(a.id || 0) - Number(b.id || 0);
+      }
       const va = getClientSortValue(a, key);
       const vb = getClientSortValue(b, key);
-      if (!va && !vb) return Number(a.id || 0) - Number(b.id || 0);
-      if (!va) return 1;
-      if (!vb) return -1;
-      const cmp = CLIENT_COLLATOR.compare(va, vb);
-      if (cmp !== 0) return cmp * factor;
+      const cmp = cmpSortValues(va, vb, factor);
+      if (cmp !== 0) return cmp;
       return Number(a.id || 0) - Number(b.id || 0);
     });
   }
@@ -1374,7 +1718,7 @@
 
     const matched = state.clients.filter((c) => {
       if (fn && !normalizeDigits(c.client_name).toLowerCase().includes(fn)) return false;
-      if (ft && !normalizeDigits(c.tax_number).toLowerCase().includes(ft)) return false;
+      if (ft && canViewField('tax_number') && !normalizeDigits(c.tax_number).toLowerCase().includes(ft)) return false;
       if (fa && !normalizeDigits(c.activity).toLowerCase().includes(fa)) return false;
       if (ff) {
         const mainMatch = normalizeDigits(c.file_number).toLowerCase().includes(ff);
@@ -1387,11 +1731,18 @@
   }
 
   function visibleClientColumns() {
-    const cols = BUILTIN_COLUMNS.filter((c) => !isColHidden(c.key));
+    const cols = BUILTIN_COLUMNS.filter((c) => !isColHidden(c.key) && canViewField(c.key));
     const customCols = state.customColumns
       .filter((f) => !isColHidden(f.field_key))
       .map((f) => ({ key: f.field_key, label: f.label, custom: true }));
     return { builtin: cols, custom: customCols };
+  }
+
+  function syncSelectedClientEditBtn() {
+    const btn = document.getElementById('edit-selected-client-btn');
+    if (!btn) return;
+    const hasSel = Number(state.selectedClientId || 0) > 0 && state.clients.some((c) => Number(c.id) === Number(state.selectedClientId));
+    btn.classList.toggle('hidden', !hasSel);
   }
 
   function renderClientTableBodyOnly() {
@@ -1409,12 +1760,13 @@
     const visibleRows = filtered.slice(0, limit);
 
     const showFile = !isColHidden('file');
-    const showTax = !isColHidden('tax_number');
-    const showComm = !isColHidden('commercial_register');
-    const showNat = !isColHidden('national_id');
+    const showTax = !isColHidden('tax_number') && canViewField('tax_number');
+    const showComm = !isColHidden('commercial_register') && canViewField('commercial_register');
+    const showNat = !isColHidden('national_id') && canViewField('national_id');
+    const showOffice = !isColHidden('tax_office') && canViewField('tax_office');
     const showAct = !isColHidden('activity');
-    const showPhone = !isColHidden('phone');
-    const showAddr = !isColHidden('address');
+    const showPhone = !isColHidden('phone') && canViewField('phone');
+    const showAddr = !isColHidden('address') && canViewField('address');
     const showContact = !isColHidden('contact_person');
     const visibleCustom = state.customColumns.filter((f) => !isColHidden(f.field_key));
 
@@ -1424,6 +1776,7 @@
       (showTax ? 1 : 0) +
       (showComm ? 1 : 0) +
       (showNat ? 1 : 0) +
+      (showOffice ? 1 : 0) +
       (showAct ? 1 : 0) +
       (showPhone ? 1 : 0) +
       (showAddr ? 1 : 0) +
@@ -1434,13 +1787,14 @@
     tbody.innerHTML = visibleRows.length === 0
       ? `<tr><td colspan="${totalColCount}" style="text-align:center;padding:24px;color:var(--clx-ink-muted);">لا توجد سجلات مطابقة.</td></tr>`
       : visibleRows.map((c, i) => `
-          <tr>
+          <tr class="clx-client-row ${Number(state.selectedClientId) === Number(c.id) ? 'clx-row-selected' : ''}" data-client-id="${c.id}">
             <td>${i + 1}</td>
             <td class="clx-cell-name"><strong>${escapeHtml(c.client_name)}</strong></td>
             ${showFile ? `<td dir="ltr">${escapeHtml(c.file_number)}</td><td dir="ltr">${formatClientSubfilesCell(c)}</td>` : ''}
             ${showTax ? `<td dir="ltr">${escapeHtml(c.tax_number)}</td>` : ''}
             ${showComm ? `<td dir="ltr">${escapeHtml(c.commercial_register)}</td>` : ''}
             ${showNat ? `<td dir="ltr">${escapeHtml(c.national_id)}</td>` : ''}
+            ${showOffice ? `<td>${escapeHtml(c.tax_office)}</td>` : ''}
             ${showAct ? `<td>${escapeHtml(c.activity)}</td>` : ''}
             ${showPhone ? `<td dir="ltr">${escapeHtml(c.phone)}</td>` : ''}
             ${showAddr ? `<td>${escapeHtml(c.address)}</td>` : ''}
@@ -1452,6 +1806,7 @@
             </td>
           </tr>
         `).join('');
+    syncSelectedClientEditBtn();
 
     if (pagerEl) {
       if (filtered.length > visibleRows.length) {
@@ -1646,12 +2001,13 @@
       if (Array.isArray(r.custom_columns)) state.customColumns = r.custom_columns;
 
       const showFile = !isColHidden('file');
-      const showTax = !isColHidden('tax_number');
-      const showComm = !isColHidden('commercial_register');
-      const showNat = !isColHidden('national_id');
+      const showTax = !isColHidden('tax_number') && canViewField('tax_number');
+      const showComm = !isColHidden('commercial_register') && canViewField('commercial_register');
+      const showNat = !isColHidden('national_id') && canViewField('national_id');
+      const showOffice = !isColHidden('tax_office') && canViewField('tax_office');
       const showAct = !isColHidden('activity');
-      const showPhone = !isColHidden('phone');
-      const showAddr = !isColHidden('address');
+      const showPhone = !isColHidden('phone') && canViewField('phone');
+      const showAddr = !isColHidden('address') && canViewField('address');
       const showContact = !isColHidden('contact_person');
       const visibleCustom = state.customColumns.filter((f) => !isColHidden(f.field_key));
       const rowSpanAttr = showFile ? 'rowspan="2"' : '';
@@ -1671,8 +2027,15 @@
                 <span>بحث</span>
               </button>
               <button type="button" class="clx-btn clx-btn-secondary" id="manage-fields-btn">إدارة وإضافة الحقول</button>
+              <button type="button" class="clx-btn clx-btn-secondary" id="print-preview-clients-btn" title="معاينة وتنسيق للطباعة">عرض للطباعة</button>
             </div>
             <div class="clx-toolbar-group">
+              ${perm('can_edit') ? `
+                <button type="button" class="clx-btn clx-btn-secondary clx-btn-icon ${state.selectedClientId ? '' : 'hidden'}" id="edit-selected-client-btn" title="تعديل بيانات العميل المحدد">
+                  <span class="clx-ico"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg></span>
+                  <span>تعديل</span>
+                </button>
+              ` : ''}
               ${!archived && state.user?.can_add ? '<button type="button" class="clx-btn clx-btn-primary" id="add-client-btn">+ عميل جديد</button>' : ''}
             </div>
           </div>
@@ -1707,6 +2070,7 @@
 
           <div class="clx-subtotal-bar" id="clients-subtotal-bar">
             <span>العملاء: <strong id="clients-subtotal-val">${filtered.length}</strong> من أصل <strong id="clients-total-val">${state.clients.length}</strong></span>
+            <button type="button" class="clx-btn clx-btn-secondary" id="sort-file-combined-btn" style="padding:4px 10px;font-size:12px;">⇅ ترتيب بالملف الرئيسي والفرعي معًا</button>
           </div>
 
           <div class="clx-table-wrap">
@@ -1715,10 +2079,11 @@
                 <tr>
                   <th ${rowSpanAttr}>م</th>
                   <th ${rowSpanAttr} class="clx-cell-name clx-th-sortable" data-sort-key="client_name">اسم العميل <span class="clx-sort-ind" aria-hidden="true"></span></th>
-                  ${showFile ? '<th colspan="2" class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="file" data-col-label="رقم الملف" data-sort-key="file_number">رقم الملف <span class="clx-sort-ind" aria-hidden="true"></span></th>' : ''}
+                  ${showFile ? '<th colspan="2" class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="file" data-col-label="رقم الملف" data-sort-key="file_combined" title="ترتيب برقم الملف الرئيسي والفرعي معًا">رقم الملف <span class="clx-sort-ind" aria-hidden="true"></span></th>' : ''}
                   ${showTax ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="tax_number" data-col-label="التسجيل الضريبي" data-sort-key="tax_number">التسجيل الضريبي <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
                   ${showComm ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="commercial_register" data-col-label="السجل التجاري" data-sort-key="commercial_register">السجل التجاري <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
                   ${showNat ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="national_id" data-col-label="الرقم القومي" data-sort-key="national_id">الرقم القومي <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
+                  ${showOffice ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="tax_office" data-col-label="المأمورية التابع لها" data-sort-key="tax_office">المأمورية التابع لها <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
                   ${showAct ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="activity" data-col-label="النشاط" data-sort-key="activity">النشاط <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
                   ${showPhone ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="phone" data-col-label="رقم التليفون" data-sort-key="phone">رقم التليفون <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
                   ${showAddr ? `<th ${rowSpanAttr} class="clx-th-draggable clx-th-sortable" draggable="true" data-col-key="address" data-col-label="العنوان" data-sort-key="address">العنوان <span class="clx-sort-ind" aria-hidden="true"></span></th>` : ''}
@@ -1748,18 +2113,56 @@
           askConfirm('حذف العميل نهائيًا', `سيتم حذف العميل «${cname}» وجميع مجلداته ومستنداته ومواعيده نهائيًا. هل أنت متأكد؟`, 'حذف العميل', async () => {
             const res = await callBackend('delete_client', { client_id: cid });
             if (res && res.ok) {
+              if (Number(state.selectedClientId) === cid) state.selectedClientId = null;
               showToast('تم حذف العميل.');
               void renderWorkspace();
             } else {
               showToast((res && res.error) || 'تعذر حذف العميل.');
             }
           });
+          return;
+        }
+        const row = e.target.closest('tr.clx-client-row[data-client-id]');
+        if (row) {
+          const cid = Number(row.getAttribute('data-client-id'));
+          state.selectedClientId = (Number(state.selectedClientId) === cid) ? cid : cid;
+          tbody.querySelectorAll('tr.clx-client-row').forEach((tr) => {
+            tr.classList.toggle('clx-row-selected', Number(tr.getAttribute('data-client-id')) === cid);
+          });
+          syncSelectedClientEditBtn();
         }
       };
 
       renderClientTableBodyOnly();
       setupDraggableColumnHeaders();
       setupSortableColumnHeaders();
+
+      document.getElementById('sort-file-combined-btn').onclick = () => {
+        if (state.sort.key !== 'file_combined') {
+          state.sort = { key: 'file_combined', dir: 'asc' };
+        } else if (state.sort.dir === 'asc') {
+          state.sort = { key: 'file_combined', dir: 'desc' };
+        } else {
+          state.sort = { key: null, dir: 'asc' };
+        }
+        updateSortHeaderIndicators();
+        renderClientTableBodyOnly();
+      };
+
+      document.getElementById('print-preview-clients-btn').onclick = () => openClientsPrintPreview();
+
+      const editSelBtn = document.getElementById('edit-selected-client-btn');
+      if (editSelBtn) {
+        editSelBtn.onclick = () => {
+          const cid = Number(state.selectedClientId || 0);
+          const target = state.clients.find((x) => Number(x.id) === cid);
+          if (!target) {
+            showToast('اضغط على صف العميل أولًا لتحديده ثم اضغط تعديل.');
+            return;
+          }
+          openClientModal(target, { fromList: true });
+        };
+      }
 
       document.getElementById('toggle-client-search-btn').onclick = () => {
         state.searchOpen = !state.searchOpen;
@@ -2079,23 +2482,31 @@
     }
   }
 
-  function openClientModal(existing) {
+  function openClientModal(existing, opts = {}) {
     const c = existing || {};
     const customVals = c.custom_fields || {};
     const isArchived = Number(c.archived) === 1 || c.archived === true;
+    const isEdit = Boolean(existing);
+    const vTax = !isEdit || canViewField('tax_number');
+    const vComm = !isEdit || canViewField('commercial_register');
+    const vNat = !isEdit || canViewField('national_id');
+    const vOffice = !isEdit || canViewField('tax_office');
+    const vPhone = !isEdit || canViewField('phone');
+    const vAddr = !isEdit || canViewField('address');
 
     openModal(existing ? 'تعديل بيانات العميل' : 'إضافة عميل جديد', `
       <div class="clx-form-grid">
         <div class="clx-field clx-col-span-2"><label>اسم العميل</label><input id="cm-name" class="clx-input" value="${escapeHtml(c.client_name)}" /></div>
         <div class="clx-field"><label>رقم الفصل (رقم الملف)</label><input id="cm-file" class="clx-input" dir="ltr" placeholder="مثال: 571" value="${escapeHtml(c.file_number)}" /></div>
         <div class="clx-field"><label>الرقم الفرعي (داخل الفصل)</label><input id="cm-sub" class="clx-input" dir="ltr" placeholder="مثال: 5" value="${escapeHtml(c.file_sub)}" /></div>
-        <div class="clx-field"><label>التسجيل الضريبي (9 أرقام)</label><input id="cm-tax" class="clx-input" dir="ltr" value="${escapeHtml(c.tax_number)}" /></div>
-        <div class="clx-field"><label>السجل التجاري (اختياري)</label><input id="cm-comm" class="clx-input" dir="ltr" value="${escapeHtml(c.commercial_register)}" /></div>
-        <div class="clx-field"><label>الرقم القومي</label><input id="cm-nat" class="clx-input" dir="ltr" value="${escapeHtml(c.national_id)}" /></div>
+        <div class="clx-field"><label>التسجيل الضريبي (9 أرقام)</label><input id="cm-tax" class="clx-input" dir="ltr" value="${escapeHtml(vTax ? c.tax_number : '')}" ${vTax ? '' : 'disabled placeholder="محجوب حسب صلاحياتك"'} /></div>
+        <div class="clx-field"><label>السجل التجاري (اختياري)</label><input id="cm-comm" class="clx-input" dir="ltr" value="${escapeHtml(vComm ? c.commercial_register : '')}" ${vComm ? '' : 'disabled placeholder="محجوب حسب صلاحياتك"'} /></div>
+        <div class="clx-field"><label>الرقم القومي</label><input id="cm-nat" class="clx-input" dir="ltr" value="${escapeHtml(vNat ? c.national_id : '')}" ${vNat ? '' : 'disabled placeholder="محجوب حسب صلاحياتك"'} /></div>
+        <div class="clx-field"><label>المأمورية التابع لها</label><input id="cm-tax-office" class="clx-input" placeholder="مثال: مأمورية ضرائب..." value="${escapeHtml(vOffice ? c.tax_office : '')}" ${vOffice ? '' : 'disabled placeholder="محجوب حسب صلاحياتك"'} /></div>
         <div class="clx-field"><label>النشاط</label><input id="cm-act" class="clx-input" value="${escapeHtml(c.activity)}" /></div>
-        <div class="clx-field"><label>رقم الهاتف</label><input id="cm-phone" class="clx-input" dir="ltr" value="${escapeHtml(c.phone)}" /></div>
+        <div class="clx-field"><label>رقم الهاتف</label><input id="cm-phone" class="clx-input" dir="ltr" value="${escapeHtml(vPhone ? c.phone : '')}" ${vPhone ? '' : 'disabled placeholder="محجوب حسب صلاحياتك"'} /></div>
         <div class="clx-field"><label>المسؤول / جهة الاتصال</label><input id="cm-contact" class="clx-input" value="${escapeHtml(c.contact_person)}" /></div>
-        <div class="clx-field clx-col-span-2"><label>العنوان</label><input id="cm-address" class="clx-input" value="${escapeHtml(c.address)}" /></div>
+        <div class="clx-field"><label>العنوان</label><input id="cm-address" class="clx-input" value="${escapeHtml(vAddr ? c.address : '')}" ${vAddr ? '' : 'disabled placeholder="محجوب حسب صلاحياتك"'} /></div>
         <div class="clx-field clx-col-span-2"><label>ملاحظات</label><input id="cm-notes" class="clx-input" value="${escapeHtml(c.notes)}" /></div>
         ${state.customColumns.map((f) => `
           <div class="clx-field">
@@ -2104,7 +2515,7 @@
           </div>
         `).join('')}
         <div class="clx-field clx-col-span-2">
-          <label class="clx-check-label"><input type="checkbox" id="cm-vat" ${c.is_vat ? 'checked' : ''} /> <span>مسجّل قيمة مضافة</span></label>
+          <label class="clx-check-label"><input type="checkbox" id="cm-vat" ${c.is_vat ? 'checked' : ''} /> <span>مسجّل ق. م (قيمة مضافة)</span></label>
           <label class="clx-check-label" style="margin-right:16px;"><input type="checkbox" id="cm-wh" ${c.is_withholding ? 'checked' : ''} /> <span>خاضع للخصم والتحصيل</span></label>
         </div>
       </div>
@@ -2143,12 +2554,13 @@
           client_name: document.getElementById('cm-name').value,
           file_number: document.getElementById('cm-file').value,
           file_sub: document.getElementById('cm-sub').value,
-          tax_number: document.getElementById('cm-tax').value,
-          commercial_register: document.getElementById('cm-comm').value,
-          national_id: document.getElementById('cm-nat').value,
+          tax_number: vTax ? document.getElementById('cm-tax').value : c.tax_number,
+          commercial_register: vComm ? document.getElementById('cm-comm').value : c.commercial_register,
+          national_id: vNat ? document.getElementById('cm-nat').value : c.national_id,
+          tax_office: vOffice ? document.getElementById('cm-tax-office').value : c.tax_office,
           activity: document.getElementById('cm-act').value,
-          phone: document.getElementById('cm-phone').value,
-          address: document.getElementById('cm-address').value,
+          phone: vPhone ? document.getElementById('cm-phone').value : c.phone,
+          address: vAddr ? document.getElementById('cm-address').value : c.address,
           contact_person: document.getElementById('cm-contact').value,
           notes: document.getElementById('cm-notes').value,
           is_vat: document.getElementById('cm-vat').checked,
@@ -2163,7 +2575,7 @@
             void renderWorkspace();
           } else {
             showToast('تم حفظ العميل بنجاح.');
-            if (existing) void openClientWorkspace(c.id); else void renderWorkspace();
+            if (existing && !opts.fromList) void openClientWorkspace(c.id); else void renderWorkspace();
           }
         } else {
           showToast(res.error || 'تعذر الحفظ.');
@@ -2272,11 +2684,13 @@
           </div>
           <div class="clx-toolbar-group">
             <button type="button" class="clx-btn clx-btn-secondary" id="back-to-clients">رجوع للعملاء</button>
-            <button type="button" class="clx-btn clx-btn-secondary" id="open-reports-btn">
-              <span class="clx-ico"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg></span>
-              <span>تقارير</span>
-            </button>
-            <button type="button" class="clx-btn clx-btn-secondary" id="open-portals-btn">المنظومة الإلكترونية</button>
+            ${canViewField('reports') ? `
+              <button type="button" class="clx-btn clx-btn-secondary" id="open-reports-btn">
+                <span class="clx-ico"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg></span>
+                <span>تقارير</span>
+              </button>
+            ` : ''}
+            ${canViewField('portals') ? '<button type="button" class="clx-btn clx-btn-secondary" id="open-portals-btn">المنظومة الإلكترونية</button>' : ''}
             ${canUpload ? '<button type="button" class="clx-btn clx-btn-primary" id="client-upload-doc-btn">+ رفع مستند</button>' : ''}
             ${canEdit ? '<button type="button" class="clx-btn clx-btn-secondary" id="edit-client-btn">تعديل العميل</button>' : ''}
             ${isAdmin ? '<button type="button" class="clx-btn clx-btn-danger" id="delete-client-ws-btn">حذف العميل</button>' : ''}
@@ -2286,13 +2700,14 @@
           ${infoItem('اسم العميل', client.client_name)}
           ${infoItem('رقم الفصل (الملف)', client.file_number, true)}
           ${infoItem('الرقم الفرعي (داخل الفصل)', client.file_sub, true)}
-          ${infoItem('العنوان', client.address)}
-          ${infoItem('رقم الهاتف', client.phone, true)}
+          ${canViewField('tax_office') ? infoItem('المأمورية التابع لها', client.tax_office) : ''}
+          ${canViewField('address') ? infoItem('العنوان', client.address) : ''}
+          ${canViewField('phone') ? infoItem('رقم الهاتف', client.phone, true) : ''}
           ${infoItem('المسؤول / جهة الاتصال', client.contact_person)}
           ${infoItem('النشاط', client.activity)}
-          ${infoItem('التسجيل الضريبي', client.tax_number, true)}
-          ${infoItem('السجل التجاري', client.commercial_register, true)}
-          ${infoItem('الرقم القومي', client.national_id, true)}
+          ${canViewField('tax_number') ? infoItem('التسجيل الضريبي', client.tax_number, true) : ''}
+          ${canViewField('commercial_register') ? infoItem('السجل التجاري', client.commercial_register, true) : ''}
+          ${canViewField('national_id') ? infoItem('الرقم القومي', client.national_id, true) : ''}
           ${infoItem('ملاحظات', client.notes)}
         </div>
       </div>
@@ -2375,8 +2790,10 @@
     void renderClientReminders(clientId);
 
     document.getElementById('back-to-clients').onclick = () => renderWorkspace();
-    document.getElementById('open-reports-btn').onclick = () => openClientReportsView(client);
-    document.getElementById('open-portals-btn').onclick = () => openPortalsView(client);
+    const repBtn = document.getElementById('open-reports-btn');
+    if (repBtn) repBtn.onclick = () => openClientReportsView(client);
+    const portBtn = document.getElementById('open-portals-btn');
+    if (portBtn) portBtn.onclick = () => openPortalsView(client);
     const addSfBtn = document.getElementById('add-subfile-btn');
     if (addSfBtn) {
       addSfBtn.onclick = () => {
@@ -2795,11 +3212,33 @@
     });
   }
 
+  function buildReportsPrintableHtml(client, def, reportsList) {
+    return `
+      <div class="clx-pdf-header">
+        <div>
+          <h2 style="margin:0 0 4px;">${escapeHtml(def.label)} — ${escapeHtml(client.client_name)}</h2>
+          <div style="font-size:12px;color:#475569;">رقم الملف: ${escapeHtml(client.file_number || '')}${client.file_sub ? '/' + escapeHtml(client.file_sub) : ''} · إجمالي التقارير: ${reportsList.length}</div>
+        </div>
+        <div style="font-size:12px;color:#475569;" dir="ltr">${escapeHtml(new Date().toISOString().slice(0, 10))}</div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        ${reportsList.map((rep, idx) => `
+          <div style="border:1px solid #cbd5e1;border-right:4px solid #0284c7;border-radius:8px;padding:12px 14px;background:#ffffff;page-break-inside:avoid;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid #e2e8f0;padding-bottom:6px;margin-bottom:8px;">
+              <strong style="font-size:13.5px;color:#0b2247;">${idx + 1}. ${escapeHtml(rep.report_title || def.label)}</strong>
+              <span style="font-size:11px;color:#475569;" dir="ltr">${escapeHtml(rep.created_by || '')} · ${escapeHtml(rep.created_at || '')}</span>
+            </div>
+            <div style="font-size:12.5px;line-height:1.75;white-space:pre-wrap;color:#0f172a;">${escapeHtml(rep.report_body || '')}</div>
+          </div>
+        `).join('')}
+      </div>`;
+  }
+
   async function openReportCategoryPage(client, def, editingReport = null) {
     const r = await callBackend('list_client_reports', { client_id: client.id, category: def.key });
     const reports = (r && r.reports) || [];
-    const canEdit = perm('can_edit');
     const canDelete = perm('can_delete');
+    const isAdmin = state.user?.role === 'admin';
     const main = document.getElementById('workspace-main');
     const isEdit = Boolean(editingReport);
 
@@ -2811,6 +3250,7 @@
             <div style="font-size:12px;color:var(--clx-ink-muted);margin-top:4px;">${escapeHtml(def.desc)}</div>
           </div>
           <div class="clx-toolbar-group">
+            ${reports.length > 0 ? '<button type="button" class="clx-btn clx-btn-primary" id="print-all-reports-btn">طباعة كل التقارير</button>' : ''}
             <button type="button" class="clx-btn clx-btn-secondary" id="cat-back-reports">رجوع لأقسام التقارير</button>
             <button type="button" class="clx-btn clx-btn-secondary" id="cat-back-client">رجوع لملف العميل</button>
           </div>
@@ -2845,7 +3285,7 @@
           ? '<div style="padding:18px;text-align:center;color:var(--clx-ink-muted);">لا توجد تقارير مسجّلة في هذا القسم حتى الآن.</div>'
           : `<div class="clx-report-entries">
               ${reports.map((rep) => {
-                const mayEditThis = canEdit || (state.user && rep.created_by === state.user.username);
+                const mayEditThis = isAdmin || (state.user && rep.created_by === state.user.username);
                 return `
                   <div class="clx-report-entry">
                     <div class="clx-report-entry-head">
@@ -2859,7 +3299,10 @@
                         </div>
                       </div>
                       <div class="clx-toolbar-group">
-                        ${mayEditThis ? `<button type="button" class="clx-btn clx-btn-secondary cr-edit-btn" data-id="${rep.id}" style="padding:5px 11px;font-size:12px;">تعديل</button>` : ''}
+                        <button type="button" class="clx-btn clx-btn-secondary cr-print-btn" data-id="${rep.id}" style="padding:5px 11px;font-size:12px;">طباعة</button>
+                        ${mayEditThis
+                          ? `<button type="button" class="clx-btn clx-btn-secondary cr-edit-btn" data-id="${rep.id}" style="padding:5px 11px;font-size:12px;">تعديل</button>`
+                          : '<span class="clx-badge clx-badge-amber" title="التعديل مسموح فقط لكاتب التقرير أو المدير العام">للكاتب أو المدير العام فقط</span>'}
                         ${canDelete ? `<button type="button" class="clx-btn clx-btn-danger cr-del-btn" data-id="${rep.id}" style="padding:5px 11px;font-size:12px;">حذف</button>` : ''}
                       </div>
                     </div>
@@ -2871,6 +3314,29 @@
 
     document.getElementById('cat-back-reports').onclick = () => openClientReportsView(client);
     document.getElementById('cat-back-client').onclick = () => openClientWorkspace(client.id);
+
+    const printAllBtn = document.getElementById('print-all-reports-btn');
+    if (printAllBtn) {
+      printAllBtn.onclick = () => openPrintPreviewModal({
+        title: `عرض للطباعة — ${def.label}`,
+        defaultOrientation: 'portrait',
+        htmlBuilder: () => buildReportsPrintableHtml(client, def, reports),
+      });
+    }
+
+    document.querySelectorAll('.cr-print-btn').forEach((btn) => {
+      btn.onclick = () => {
+        const rid = Number(btn.getAttribute('data-id'));
+        const target = reports.find((x) => Number(x.id) === rid);
+        if (target) {
+          openPrintPreviewModal({
+            title: `طباعة التقرير — ${target.report_title || def.label}`,
+            defaultOrientation: 'portrait',
+            htmlBuilder: () => buildReportsPrintableHtml(client, def, [target]),
+          });
+        }
+      };
+    });
 
     const cancelEditBtn = document.getElementById('cr-cancel-edit');
     if (cancelEditBtn) {
@@ -2959,12 +3425,147 @@
     });
   }
 
+  function renderNotifDrawer() {
+    const badge = document.getElementById('notif-badge');
+    const listEl = document.getElementById('clx-notif-list');
+    if (badge) {
+      if (state.unreadNotifications > 0) {
+        badge.textContent = state.unreadNotifications > 99 ? '99+' : String(state.unreadNotifications);
+        badge.classList.remove('hidden');
+      } else {
+        badge.classList.add('hidden');
+      }
+    }
+    if (!listEl) return;
+    if (state.notifications.length === 0) {
+      listEl.innerHTML = '<div class="clx-notif-empty">لا توجد إشعارات تعديلات أو ملفات مرفوعة حتى الآن.</div>';
+      return;
+    }
+    listEl.innerHTML = state.notifications.map((n) => `
+      <div class="clx-notif-item ${n.unread ? 'clx-notif-item-unread' : ''}">
+        <div class="clx-notif-item-head">
+          <strong>${escapeHtml(n.action || 'تحديث')}</strong>
+          <span style="color:var(--clx-ink-muted);" dir="ltr">${escapeHtml(n.username || '')} · ${escapeHtml((n.ts || '').slice(11, 16) || n.ts || '')}</span>
+        </div>
+        <div class="clx-notif-item-body">${escapeHtml(n.details || '')}</div>
+      </div>
+    `).join('');
+  }
+
+  function setNotifDrawerOpen(open) {
+    state.notifDrawerOpen = Boolean(open);
+    const drawer = document.getElementById('clx-notif-drawer');
+    if (drawer) drawer.classList.toggle('hidden', !state.notifDrawerOpen);
+    if (state.notifDrawerOpen) {
+      state.unreadNotifications = 0;
+      state.notifications.forEach((x) => { x.unread = false; });
+      renderNotifDrawer();
+    }
+  }
+
+  function pushLiveNotifPopup(item) {
+    const stack = document.getElementById('clx-live-notif-stack');
+    if (!stack) return;
+    const card = document.createElement('div');
+    card.className = 'clx-live-notif-card';
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;margin-bottom:3px;">
+        <strong style="color:var(--clx-cyan-strong);">${escapeHtml(item.action || 'تحديث جديد')}</strong>
+        <span dir="ltr" style="color:var(--clx-ink-muted);">${escapeHtml(item.username || '')}</span>
+      </div>
+      <div style="font-size:12.5px;line-height:1.5;">${escapeHtml(item.details || '')}</div>`;
+    card.onclick = () => {
+      card.remove();
+      setNotifDrawerOpen(true);
+    };
+    stack.prepend(card);
+    while (stack.children.length > 4) {
+      stack.lastElementChild.remove();
+    }
+    window.setTimeout(() => {
+      if (card.parentElement) card.remove();
+    }, 6500);
+  }
+
+  function stopLiveSyncLoop() {
+    if (liveSyncTimer) {
+      window.clearInterval(liveSyncTimer);
+      liveSyncTimer = 0;
+    }
+    const stack = document.getElementById('clx-live-notif-stack');
+    if (stack) stack.innerHTML = '';
+    setNotifDrawerOpen(false);
+  }
+
+  async function runLiveSyncTick() {
+    if (!state.user) return;
+    const hb = await callBackend('heartbeat', {});
+    if (!hb || !hb.ok) return;
+    if (hb.exists === false || hb.active === false) {
+      stopLiveSyncLoop();
+      state.user = null;
+      document.getElementById('app-shell').classList.add('hidden');
+      document.getElementById('login-view').classList.remove('hidden');
+      showToast('تم إيقاف الحساب من قِبل المدير العام.');
+      return;
+    }
+    const srvAud = Number(hb.latest_audit_id || 0);
+    if (srvAud > state.latestAuditId) {
+      const pr = await callBackend('poll_notifications', { since_id: state.latestAuditId });
+      if (pr && pr.ok) {
+        const items = pr.notifications || [];
+        state.latestAuditId = Math.max(state.latestAuditId, Number(pr.latest_id || srvAud));
+        if (items.length > 0) {
+          const existingIds = new Set(state.notifications.map((x) => Number(x.id)));
+          let added = 0;
+          items.forEach((n) => {
+            if (existingIds.has(Number(n.id))) return;
+            const entry = { ...n, unread: !state.notifDrawerOpen };
+            state.notifications.unshift(entry);
+            if (!state.notifDrawerOpen) state.unreadNotifications += 1;
+            added += 1;
+            pushLiveNotifPopup(entry);
+            if (document.hidden) {
+              void callBackend('show_tray_balloon', {
+                title: n.action || 'تحديث CLIENIX',
+                message: `${n.username || ''}: ${n.details || ''}`,
+              });
+            }
+          });
+          if (state.notifications.length > 80) state.notifications.length = 80;
+          if (added > 0) renderNotifDrawer();
+        }
+      }
+    }
+    if (hb.sync_version && hb.sync_version !== state.syncVersion) {
+      state.syncVersion = String(hb.sync_version);
+      if ((state.nav === 'clients' || state.nav === 'archive') && !document.getElementById('clx-backdrop') && document.getElementById('clients-tbody')) {
+        void renderWorkspace();
+      }
+    }
+  }
+
+  function startLiveSyncLoop() {
+    stopLiveSyncLoop();
+    renderNotifDrawer();
+    liveSyncTimer = window.setInterval(() => {
+      void runLiveSyncTick();
+    }, 4500);
+  }
+
   // Event bindings
   document.getElementById('login-theme-toggle').onclick = () => applyTheme(state.theme === 'dark' ? 'light' : 'dark', true);
   document.getElementById('app-theme-toggle').onclick = () => applyTheme(state.theme === 'dark' ? 'light' : 'dark', true);
   document.getElementById('open-network-login-btn').onclick = openNetworkDialog;
   document.getElementById('nav-import-clients-btn').onclick = openImportClientsModal;
   document.getElementById('nav-settings-btn').onclick = openSettingsModal;
+  document.getElementById('notif-bell-btn').onclick = () => setNotifDrawerOpen(!state.notifDrawerOpen);
+  document.getElementById('notif-close-btn').onclick = () => setNotifDrawerOpen(false);
+  document.getElementById('notif-clear-btn').onclick = () => {
+    state.notifications = [];
+    state.unreadNotifications = 0;
+    renderNotifDrawer();
+  };
 
   document.getElementById('toggle-pw-vis').onclick = () => {
     const inp = document.getElementById('login-password');
@@ -2996,6 +3597,11 @@
       }
       state.user = res.user;
       state.nav = 'clients';
+      state.selectedClientId = null;
+      state.latestAuditId = Number(res.latest_audit_id || 0);
+      state.syncVersion = String(res.sync_version || '');
+      state.notifications = [];
+      state.unreadNotifications = 0;
       const isAdmin = state.user.role === 'admin';
       document.getElementById('nav-trash-btn').classList.toggle('hidden', !isAdmin);
       document.getElementById('nav-users-btn').classList.toggle('hidden', !isAdmin);
@@ -3004,6 +3610,7 @@
       document.getElementById('active-user-pill').textContent = `${state.user.username} · ${state.user.role_label || roleFallback}`;
       document.getElementById('login-view').classList.add('hidden');
       document.getElementById('app-shell').classList.remove('hidden');
+      startLiveSyncLoop();
       await renderWorkspace();
       const upd = res.update_info || state.updateInfo;
       if (upd) handleIncomingUpdateInfo(upd, true);
@@ -3014,8 +3621,10 @@
   };
 
   document.getElementById('logout-btn').onclick = async () => {
+    stopLiveSyncLoop();
     await callBackend('logout', {});
     state.user = null;
+    state.selectedClientId = null;
     document.getElementById('app-shell').classList.add('hidden');
     document.getElementById('login-view').classList.remove('hidden');
   };
@@ -3036,6 +3645,7 @@
     if (Array.isArray(res.ui_prefs?.hidden_columns)) {
       state.hiddenColumns = res.ui_prefs.hidden_columns;
     }
+    state.runInBackground = res.ui_prefs?.run_in_background !== undefined ? Boolean(res.ui_prefs.run_in_background) : true;
     applyTheme(res.ui_prefs?.theme || 'light', false);
     document.getElementById('login-version').textContent = state.runtime.version;
     const showcaseVer = document.getElementById('login-version-showcase');
