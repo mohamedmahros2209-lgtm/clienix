@@ -75,6 +75,7 @@
     unreadNotifications: 0,
     notifDrawerOpen: false,
     _previewBlobUrl: null,
+    _previewCleanup: null,
   };
 
   let workspaceRenderSeq = 0;
@@ -248,6 +249,10 @@
   }
 
   function closeModal() {
+    if (typeof state._previewCleanup === 'function') {
+      try { state._previewCleanup(); } catch { /* ignore */ }
+      state._previewCleanup = null;
+    }
     if (state._previewBlobUrl) {
       try { URL.revokeObjectURL(state._previewBlobUrl); } catch { /* ignore */ }
       state._previewBlobUrl = null;
@@ -256,6 +261,10 @@
   }
 
   function openModal(title, bodyHtml, onMount, modalExtraClass = '') {
+    if (typeof state._previewCleanup === 'function') {
+      try { state._previewCleanup(); } catch { /* ignore */ }
+      state._previewCleanup = null;
+    }
     if (state._previewBlobUrl) {
       try { URL.revokeObjectURL(state._previewBlobUrl); } catch { /* ignore */ }
       state._previewBlobUrl = null;
@@ -1066,6 +1075,1081 @@
     return { valid: true, isCustom: true, from: fromVal, to: clampedTo, rangeStr };
   }
 
+  const EXCEL_THEME_COLORS = [
+    '#FFFFFF', '#000000', '#E7E6E6', '#44546A',
+    '#4472C4', '#ED7D31', '#A5A5A5', '#FFC000',
+    '#5B9BD5', '#70AD47', '#0563C1', '#954F72',
+  ];
+
+  const EXCEL_INDEXED_COLORS = {
+    0: '#000000', 1: '#FFFFFF', 2: '#FF0000', 3: '#00FF00', 4: '#0000FF', 5: '#FFFF00', 6: '#FF00FF', 7: '#00FFFF',
+    8: '#000000', 9: '#FFFFFF', 10: '#FF0000', 11: '#00FF00', 12: '#0000FF', 13: '#FFFF00', 14: '#FF00FF', 15: '#00FFFF',
+    16: '#800000', 17: '#008000', 18: '#000080', 19: '#808000', 20: '#800080', 21: '#008080', 22: '#C0C0C0', 23: '#808080',
+    24: '#9999FF', 25: '#993366', 26: '#FFFFCC', 27: '#CCFFFF', 28: '#660066', 29: '#FF8080', 30: '#0066CC', 31: '#CCCCFF',
+    32: '#000080', 33: '#FF00FF', 34: '#FFFF00', 35: '#00FFFF', 36: '#800080', 37: '#800000', 38: '#008080', 39: '#0000FF',
+    40: '#00CCFF', 41: '#CCFFFF', 42: '#CCFFCC', 43: '#FFFF99', 44: '#99CCFF', 45: '#FF99CC', 46: '#CC99FF', 47: '#FFCC99',
+    48: '#3366FF', 49: '#33CCCC', 50: '#99CC00', 51: '#FFCC00', 52: '#FF9900', 53: '#FF6600', 54: '#666699', 55: '#969696',
+    56: '#003366', 57: '#339966', 58: '#003300', 59: '#333300', 60: '#993300', 61: '#993366', 62: '#333399', 63: '#333333',
+  };
+
+  function excelColLetter(colNum1Based) {
+    let n = Number(colNum1Based) || 1;
+    let out = '';
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      out = String.fromCharCode(65 + rem) + out;
+      n = Math.floor((n - 1) / 26);
+    }
+    return out || 'A';
+  }
+
+  function applyExcelColorTint(hex, tint) {
+    if (!hex || typeof tint !== 'number' || Number.isNaN(tint) || tint === 0) return hex;
+    const clean = hex.replace('#', '');
+    if (clean.length !== 6) return hex;
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    const adj = (ch) => {
+      if (tint < 0) return Math.round(ch * (1 + tint));
+      return Math.round(ch * (1 - tint) + 255 * tint);
+    };
+    const clamp = (v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0');
+    return `#${clamp(adj(r))}${clamp(adj(g))}${clamp(adj(b))}`;
+  }
+
+  function resolveExcelColor(colorObj) {
+    if (!colorObj || typeof colorObj !== 'object') return '';
+    let hex = '';
+    if (typeof colorObj.argb === 'string' && colorObj.argb.length >= 6) {
+      const raw = colorObj.argb.replace(/^#/, '');
+      if (raw.length === 8) {
+        if (raw.slice(0, 2).toUpperCase() === '00') return '';
+        hex = `#${raw.slice(2)}`;
+      } else if (raw.length === 6) {
+        hex = `#${raw}`;
+      }
+    } else if (typeof colorObj.rgb === 'string' && colorObj.rgb.length >= 6) {
+      const raw = colorObj.rgb.replace(/^#/, '');
+      hex = `#${raw.slice(-6)}`;
+    } else if (typeof colorObj.theme === 'number' && colorObj.theme >= 0 && colorObj.theme < EXCEL_THEME_COLORS.length) {
+      hex = EXCEL_THEME_COLORS[colorObj.theme];
+    } else if (typeof colorObj.indexed === 'number' && EXCEL_INDEXED_COLORS[colorObj.indexed]) {
+      hex = EXCEL_INDEXED_COLORS[colorObj.indexed];
+    }
+    if (hex && typeof colorObj.tint === 'number' && colorObj.tint !== 0) {
+      hex = applyExcelColorTint(hex, colorObj.tint);
+    }
+    return /^#[0-9a-f]{6}$/i.test(hex) ? hex : '';
+  }
+
+  function excelBorderToCss(edge) {
+    if (!edge || !edge.style) return '';
+    const styleMap = {
+      thin: '1px solid',
+      medium: '2px solid',
+      thick: '3px solid',
+      double: '3px double',
+      dotted: '1px dotted',
+      dashed: '1px dashed',
+      hair: '1px solid',
+      dashDot: '1px dashed',
+      dashDotDot: '1px dotted',
+      mediumDashed: '2px dashed',
+      mediumDashDot: '2px dashed',
+      slantDashDot: '2px dashed',
+    };
+    const stroke = styleMap[edge.style] || '1px solid';
+    const col = resolveExcelColor(edge.color) || '#334155';
+    return `${stroke} ${col}`;
+  }
+
+  function formatExcelDisplayDate(d) {
+    if (!(d instanceof Date) || Number.isNaN(d.getTime())) return String(d || '');
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
+  }
+
+  function formatExcelJsNumber(num, numFmt) {
+    if (typeof num !== 'number' || !Number.isFinite(num)) return String(num ?? '');
+    const fmt = String(numFmt || '').trim();
+    if (!fmt || fmt === 'General') {
+      return Number.isInteger(num) ? String(num) : String(Number(num.toFixed(4)));
+    }
+    if (fmt.includes('%')) {
+      const decMatch = fmt.match(/\.([0#]+)/);
+      const dec = decMatch ? decMatch[1].length : 0;
+      return `${(num * 100).toFixed(dec)}%`;
+    }
+    const decMatch = fmt.match(/\.([0#]+)/);
+    const decimals = decMatch ? Math.min(6, decMatch[1].length) : (Number.isInteger(num) ? 0 : 2);
+    if (fmt.includes(',')) {
+      return num.toLocaleString('en-US', {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals,
+      });
+    }
+    return decimals > 0 ? num.toFixed(decimals) : String(Math.round(num));
+  }
+
+  function extractExcelJsCellValue(cell) {
+    if (!cell) return { text: '', formula: '', numeric: null };
+    let text = '';
+    let formula = '';
+    let numeric = null;
+    try {
+      const v = cell.value;
+      if (v === null || v === undefined) {
+        return { text: '', formula: '', numeric: null };
+      }
+      if (typeof v === 'object' && !(v instanceof Date)) {
+        if (v.formula || v.sharedFormula) {
+          formula = v.formula ? `=${v.formula}` : `=${v.sharedFormula}`;
+          const res = v.result;
+          if (typeof res === 'number') {
+            numeric = res;
+            text = formatExcelJsNumber(res, cell.numFmt);
+          } else if (res instanceof Date) {
+            text = formatExcelDisplayDate(res);
+          } else if (res && typeof res === 'object' && res.error) {
+            text = String(res.error);
+          } else if (res !== undefined && res !== null) {
+            text = String(res);
+          }
+        } else if (Array.isArray(v.richText)) {
+          text = v.richText.map((rt) => (rt && rt.text) || '').join('');
+        } else if (typeof v.text === 'string') {
+          text = v.text;
+        } else if (v.error) {
+          text = String(v.error);
+        } else {
+          text = String(cell.text ?? '');
+        }
+      } else if (v instanceof Date) {
+        text = formatExcelDisplayDate(v);
+      } else if (typeof v === 'number') {
+        numeric = v;
+        text = formatExcelJsNumber(v, cell.numFmt);
+      } else {
+        text = String(v);
+      }
+    } catch (_) {
+      text = String(cell.text ?? '');
+    }
+    return { text, formula, numeric };
+  }
+
+  function parseCsvTextRows(csvText) {
+    const rows = [];
+    let row = [];
+    let cur = '';
+    let inQuotes = false;
+    const s = String(csvText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    for (let i = 0; i < s.length; i += 1) {
+      const ch = s[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (s[i + 1] === '"') {
+            cur += '"';
+            i += 1;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          cur += ch;
+        }
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',' || ch === ';') {
+        row.push(cur);
+        cur = '';
+      } else if (ch === '\n') {
+        row.push(cur);
+        rows.push(row);
+        row = [];
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.length > 0 || row.length > 0) {
+      row.push(cur);
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  async function buildNormalizedWorkbook(previewRes) {
+    const ext = String(previewRes.ext || '').toLowerCase();
+    const bytes = previewRes.data_b64 ? decodeBase64ToBytes(previewRes.data_b64) : new Uint8Array(0);
+    const hasArabicText = (str) => /[\u0600-\u06FF]/.test(String(str || ''));
+
+    // 1. Primary rich parser: ExcelJS for .xlsx / .xlsm (full cell colors, borders, fonts, widths, merges, RTL)
+    if ((ext === '.xlsx' || ext === '.xlsm') && window.ExcelJS && bytes.length > 0) {
+      try {
+        const wb = new window.ExcelJS.Workbook();
+        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        await wb.xlsx.load(ab);
+        const sheets = [];
+        for (const ws of wb.worksheets || []) {
+          const maxRow = Math.max(1, ws.actualRowCount || ws.rowCount || 1);
+          const colWidths = [];
+          const explicitRtl = Boolean(ws.views && ws.views[0] && ws.views[0].rightToLeft);
+          let maxCol = Math.max(1, ws.actualColumnCount || ws.columnCount || 1);
+          const mergeSpans = new Map(); // "r:c" -> { rs, cs }
+          const slaveCells = new Set();
+
+          const rawMerges = ws._merges ? Object.values(ws._merges) : [];
+          rawMerges.forEach((m) => {
+            const mdl = (m && (m.model || m)) || null;
+            if (!mdl || !mdl.top || !mdl.left || !mdl.bottom || !mdl.right) return;
+            const rs = Math.max(1, mdl.bottom - mdl.top + 1);
+            const cs = Math.max(1, mdl.right - mdl.left + 1);
+            if (rs > 1 || cs > 1) {
+              mergeSpans.set(`${mdl.top}:${mdl.left}`, { rs, cs });
+              for (let mr = mdl.top; mr <= mdl.bottom; mr += 1) {
+                for (let mc = mdl.left; mc <= mdl.right; mc += 1) {
+                  if (mr !== mdl.top || mc !== mdl.left) slaveCells.add(`${mr}:${mc}`);
+                }
+              }
+              maxCol = Math.max(maxCol, mdl.right);
+            }
+          });
+
+          maxCol = Math.min(maxCol, 80);
+          for (let c = 1; c <= maxCol; c += 1) {
+            const colObj = ws.getColumn(c);
+            const wCh = colObj && typeof colObj.width === 'number' ? colObj.width : 12;
+            colWidths.push(Math.max(58, Math.min(420, Math.round(wCh * 7.8 + 14))));
+          }
+
+          let arabicCount = 0;
+          let latinCount = 0;
+          const rows = [];
+          const cappedMaxRow = Math.min(maxRow, 3000);
+          for (let r = 1; r <= cappedMaxRow; r += 1) {
+            const rowObj = ws.getRow(r);
+            const rHeight = rowObj && typeof rowObj.height === 'number'
+              ? Math.max(24, Math.min(260, Math.round(rowObj.height * 1.333)))
+              : 26;
+            const cells = [];
+            for (let c = 1; c <= maxCol; c += 1) {
+              if (slaveCells.has(`${r}:${c}`)) {
+                cells.push({ skip: true });
+                continue;
+              }
+              const cell = rowObj.getCell(c);
+              const { text, formula, numeric } = extractExcelJsCellValue(cell);
+              if (text) {
+                if (hasArabicText(text)) arabicCount += 1;
+                else if (/[A-Za-z]/.test(text)) latinCount += 1;
+              }
+              const css = [];
+              if (cell.fill && cell.fill.type === 'pattern' && cell.fill.pattern === 'solid') {
+                const bg = resolveExcelColor(cell.fill.fgColor);
+                if (bg) css.push(`background-color:${bg}`);
+              }
+              if (cell.font) {
+                const fc = resolveExcelColor(cell.font.color);
+                if (fc) css.push(`color:${fc}`);
+                if (cell.font.bold) css.push('font-weight:700');
+                if (cell.font.italic) css.push('font-style:italic');
+                const deco = [];
+                if (cell.font.underline) deco.push('underline');
+                if (cell.font.strike) deco.push('line-through');
+                if (deco.length) css.push(`text-decoration:${deco.join(' ')}`);
+                if (typeof cell.font.size === 'number' && cell.font.size >= 7 && cell.font.size <= 48) {
+                  css.push(`font-size:${Math.round(cell.font.size * 1.2)}px`);
+                }
+                if (cell.font.name) {
+                  css.push(`font-family:'${String(cell.font.name).replace(/['"\\]/g, '')}','Segoe UI','Tahoma',sans-serif`);
+                }
+              }
+              if (cell.alignment) {
+                if (cell.alignment.horizontal) {
+                  const hMap = { left: 'left', center: 'center', right: 'right', justify: 'justify', fill: 'left' };
+                  if (hMap[cell.alignment.horizontal]) css.push(`text-align:${hMap[cell.alignment.horizontal]}`);
+                }
+                if (cell.alignment.vertical) {
+                  const vMap = { top: 'top', middle: 'middle', bottom: 'bottom', center: 'middle' };
+                  if (vMap[cell.alignment.vertical]) css.push(`vertical-align:${vMap[cell.alignment.vertical]}`);
+                }
+                if (cell.alignment.wrapText) css.push('white-space:pre-wrap;word-break:break-word');
+              }
+              if (cell.border) {
+                const bt = excelBorderToCss(cell.border.top);
+                const br = excelBorderToCss(cell.border.right);
+                const bb = excelBorderToCss(cell.border.bottom);
+                const bl = excelBorderToCss(cell.border.left);
+                if (bt) css.push(`border-top:${bt}`);
+                if (br) css.push(`border-right:${br}`);
+                if (bb) css.push(`border-bottom:${bb}`);
+                if (bl) css.push(`border-left:${bl}`);
+              }
+              const span = mergeSpans.get(`${r}:${c}`);
+              cells.push({
+                text,
+                formula,
+                numeric,
+                css: css.join(';'),
+                rs: span ? span.rs : 1,
+                cs: span ? span.cs : 1,
+              });
+            }
+            rows.push({ height: rHeight, cells });
+          }
+
+          sheets.push({
+            name: ws.name || `Sheet${sheets.length + 1}`,
+            rtl: explicitRtl || arabicCount >= latinCount,
+            colCount: maxCol,
+            rowCount: maxRow,
+            colWidths,
+            rows,
+          });
+        }
+        if (sheets.length > 0) return sheets;
+      } catch (_) {
+        // Fall through to SheetJS
+      }
+    }
+
+    // 2. Fallback / Legacy .xls / .xlsb / .csv via SheetJS
+    if (window.XLSX && bytes.length > 0) {
+      try {
+        const wb = ext === '.csv'
+          ? window.XLSX.read(decodeTextBytesSmart(bytes), { type: 'string', cellDates: true })
+          : window.XLSX.read(bytes, { type: 'array', cellDates: true, cellStyles: true, cellNF: true });
+        const sheetNames = Array.isArray(wb.SheetNames) ? wb.SheetNames : [];
+        const sheets = [];
+        for (const sName of sheetNames) {
+          const ws = wb.Sheets[sName];
+          if (!ws) continue;
+          const ref = ws['!ref'] || 'A1:A1';
+          const range = window.XLSX.utils.decode_range(ref);
+          const maxRow = Math.min(Math.max(1, range.e.r + 1), 3000);
+          const maxCol = Math.min(Math.max(1, range.e.c + 1), 80);
+          const mergeSpans = new Map();
+          const slaveCells = new Set();
+          (ws['!merges'] || []).forEach((m) => {
+            const rs = Math.max(1, m.e.r - m.s.r + 1);
+            const cs = Math.max(1, m.e.c - m.s.c + 1);
+            if (rs > 1 || cs > 1) {
+              mergeSpans.set(`${m.s.r + 1}:${m.s.c + 1}`, { rs, cs });
+              for (let mr = m.s.r + 1; mr <= m.e.r + 1; mr += 1) {
+                for (let mc = m.s.c + 1; mc <= m.e.c + 1; mc += 1) {
+                  if (mr !== m.s.r + 1 || mc !== m.s.c + 1) slaveCells.add(`${mr}:${mc}`);
+                }
+              }
+            }
+          });
+          const wsCols = ws['!cols'] || [];
+          const colWidths = [];
+          for (let c = 0; c < maxCol; c += 1) {
+            const cw = wsCols[c];
+            let px = 104;
+            if (cw && typeof cw.wpx === 'number') px = cw.wpx;
+            else if (cw && typeof cw.wch === 'number') px = Math.round(cw.wch * 7.8 + 14);
+            colWidths.push(Math.max(58, Math.min(420, px)));
+          }
+          const explicitRtl = Boolean(ws['!views'] && ws['!views'][0] && ws['!views'][0].RTL);
+          let arabicCount = 0;
+          let latinCount = 0;
+          const rows = [];
+          const wsRows = ws['!rows'] || [];
+          for (let r = 0; r < maxRow; r += 1) {
+            const rInfo = wsRows[r];
+            const rHeight = rInfo && typeof rInfo.hpx === 'number'
+              ? Math.max(24, Math.min(260, rInfo.hpx))
+              : (rInfo && typeof rInfo.hpt === 'number' ? Math.max(24, Math.round(rInfo.hpt * 1.333)) : 26);
+            const cells = [];
+            for (let c = 0; c < maxCol; c += 1) {
+              if (slaveCells.has(`${r + 1}:${c + 1}`)) {
+                cells.push({ skip: true });
+                continue;
+              }
+              const addr = window.XLSX.utils.encode_cell({ r, c });
+              const cell = ws[addr];
+              let text = '';
+              let formula = '';
+              let numeric = null;
+              if (cell) {
+                if (cell.f) formula = `=${cell.f}`;
+                if (typeof cell.w === 'string') text = cell.w;
+                else if (cell.v instanceof Date) text = formatExcelDisplayDate(cell.v);
+                else if (cell.v !== undefined && cell.v !== null) text = String(cell.v);
+                if (cell.t === 'n' && typeof cell.v === 'number') numeric = cell.v;
+              }
+              if (text) {
+                if (hasArabicText(text)) arabicCount += 1;
+                else if (/[A-Za-z]/.test(text)) latinCount += 1;
+              }
+              const span = mergeSpans.get(`${r + 1}:${c + 1}`);
+              cells.push({
+                text,
+                formula,
+                numeric,
+                css: '',
+                rs: span ? span.rs : 1,
+                cs: span ? span.cs : 1,
+              });
+            }
+            rows.push({ height: rHeight, cells });
+          }
+          sheets.push({
+            name: sName,
+            rtl: explicitRtl || arabicCount >= latinCount,
+            colCount: maxCol,
+            rowCount: maxRow,
+            colWidths,
+            rows,
+          });
+        }
+        if (sheets.length > 0) return sheets;
+      } catch (_) {
+        // Fall through
+      }
+    }
+
+    // 3. Offline / CSV fallback or C++ parsed rows fallback
+    let fallbackRows = Array.isArray(previewRes.rows) ? previewRes.rows : [];
+    if (ext === '.csv' && bytes.length > 0 && fallbackRows.length === 0) {
+      fallbackRows = parseCsvTextRows(decodeTextBytesSmart(bytes));
+    }
+    const maxCol = Math.max(1, fallbackRows.reduce((m, rw) => Math.max(m, Array.isArray(rw) ? rw.length : 0), 1));
+    return [{
+      name: previewRes.filename || 'Sheet1',
+      rtl: true,
+      colCount: Math.min(maxCol, 80),
+      rowCount: Math.max(1, fallbackRows.length),
+      colWidths: Array.from({ length: Math.min(maxCol, 80) }, () => 120),
+      rows: fallbackRows.slice(0, 3000).map((rw, ri) => ({
+        height: 26,
+        cells: Array.from({ length: Math.min(maxCol, 80) }, (_, ci) => {
+          const txt = String((rw && rw[ci]) || '');
+          const n = Number(txt.replace(/,/g, ''));
+          return {
+            text: txt,
+            formula: '',
+            numeric: txt.trim() !== '' && Number.isFinite(n) ? n : null,
+            css: ri === 0 ? 'font-weight:700;background-color:#f1f5f9' : '',
+            rs: 1,
+            cs: 1,
+          };
+        }),
+      })),
+    }];
+  }
+
+  function buildExcelPrintableHtml(sheet, filename, sheetIdx, totalSheets, showGridlines) {
+    const gridBorder = showGridlines ? 'border:1px solid #cbd5e1;' : '';
+    const colsHtml = sheet.colWidths.map((w) => `<col style="width:${w}px;" />`).join('');
+    const rowsHtml = sheet.rows.map((rw) => {
+      const tds = rw.cells.map((c) => {
+        if (c.skip) return '';
+        const spanAttr = `${c.rs > 1 ? ` rowspan="${c.rs}"` : ''}${c.cs > 1 ? ` colspan="${c.cs}"` : ''}`;
+        const alignDefault = c.numeric !== null && !/text-align:/i.test(c.css) ? 'text-align:center;' : '';
+        return `<td${spanAttr} style="${gridBorder}${alignDefault}${c.css}">${escapeHtml(c.text)}</td>`;
+      }).join('');
+      return `<tr style="min-height:${rw.height}px;">${tds}</tr>`;
+    }).join('');
+    return `
+      <div class="clx-pdf-header">
+        <strong>${escapeHtml(filename || 'ملف Excel')} — ${escapeHtml(sheet.name)}</strong>
+        <span style="font-size:11px;color:#475569;">ورقة ${sheetIdx + 1} من ${totalSheets}</span>
+      </div>
+      <div class="clx-xlsx-sheet-box" dir="${sheet.rtl ? 'rtl' : 'ltr'}">
+        <table class="clx-xlsx-print-table">
+          <colgroup>${colsHtml}</colgroup>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>`;
+  }
+
+  async function mountExcelDesktopViewer(hostEl, previewRes, onPrintableUpdate) {
+    const sheets = await buildNormalizedWorkbook(previewRes);
+    if (!sheets || sheets.length === 0) return false;
+    let activeIdx = 0;
+    let zoomPct = 100;
+    let showGridlines = true;
+    let renderRowCap = 800;
+    let selectedCoord = { r: 1, c: 1 };
+
+    const renderActiveSheet = () => {
+      const sheet = sheets[activeIdx] || sheets[0];
+      const visibleRows = sheet.rows.slice(0, renderRowCap);
+      const hasMoreRows = sheet.rows.length > visibleRows.length;
+      const colHeadersHtml = Array.from({ length: sheet.colCount }, (_, ci) => `
+        <th class="clx-xl-col-hdr" data-c="${ci + 1}" style="width:${sheet.colWidths[ci] || 104}px;min-width:${sheet.colWidths[ci] || 104}px;">${excelColLetter(ci + 1)}</th>
+      `).join('');
+
+      const rowsHtml = visibleRows.map((rw, ri) => {
+        const rNum = ri + 1;
+        const cellsHtml = rw.cells.map((c, ci) => {
+          if (c.skip) return '';
+          const cNum = ci + 1;
+          const isSel = selectedCoord.r === rNum && selectedCoord.c === cNum;
+          const spanAttr = `${c.rs > 1 ? ` rowspan="${c.rs}"` : ''}${c.cs > 1 ? ` colspan="${c.cs}"` : ''}`;
+          const numCls = c.numeric !== null && !/text-align:/i.test(c.css) ? ' is-numeric' : '';
+          return `<td${spanAttr} class="clx-xl-cell${numCls}${isSel ? ' is-selected' : ''}" data-r="${rNum}" data-c="${cNum}" style="${c.css}">${escapeHtml(c.text)}</td>`;
+        }).join('');
+        return `<tr style="height:${rw.height}px;"><th class="clx-xl-row-hdr" data-r="${rNum}">${rNum}</th>${cellsHtml}</tr>`;
+      }).join('');
+
+      hostEl.innerHTML = `
+        <div class="clx-excel-workspace">
+          <div class="clx-excel-chrome-bar">
+            <div class="clx-excel-brand">
+              <span class="clx-excel-app-badge" aria-hidden="true">X</span>
+              <span class="clx-excel-filename">${escapeHtml(previewRes.filename || 'مصنف Excel')}</span>
+              <span class="clx-excel-dim-badge" dir="ltr">${sheet.rows.length} × ${sheet.colCount}</span>
+            </div>
+            <div class="clx-excel-tools">
+              <label class="clx-excel-grid-chk">
+                <input type="checkbox" id="clx-xl-grid-toggle" ${showGridlines ? 'checked' : ''} />
+                <span>خطوط الشبكة</span>
+              </label>
+              <select id="clx-xl-zoom-sel" class="clx-excel-zoom-sel" dir="ltr" aria-label="تكبير الورقة">
+                <option value="80" ${zoomPct === 80 ? 'selected' : ''}>80%</option>
+                <option value="90" ${zoomPct === 90 ? 'selected' : ''}>90%</option>
+                <option value="100" ${zoomPct === 100 ? 'selected' : ''}>100%</option>
+                <option value="115" ${zoomPct === 115 ? 'selected' : ''}>115%</option>
+                <option value="130" ${zoomPct === 130 ? 'selected' : ''}>130%</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="clx-excel-formula-bar">
+            <div class="clx-excel-name-box" id="clx-xl-name-box" dir="ltr">A1</div>
+            <div class="clx-excel-fx-tag" dir="ltr">fx</div>
+            <input type="text" class="clx-excel-formula-input" id="clx-xl-formula-inp" readonly dir="auto" value="" />
+          </div>
+
+          <div class="clx-excel-grid-viewport ${showGridlines ? '' : 'no-gridlines'}" id="clx-xl-viewport" dir="${sheet.rtl ? 'rtl' : 'ltr'}" tabindex="0">
+            <table class="clx-excel-grid-table" style="zoom:${zoomPct / 100};">
+              <thead>
+                <tr>
+                  <th class="clx-xl-corner" title="الزاوية">◢</th>
+                  ${colHeadersHtml}
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+            ${hasMoreRows ? `
+              <div class="clx-xl-more-bar">
+                <span>تم عرض ${visibleRows.length} من أصل ${sheet.rows.length} صفًا</span>
+                <button type="button" class="clx-btn clx-btn-secondary" id="clx-xl-more-btn" style="padding:4px 10px;font-size:12px;">عرض ${Math.min(1000, sheet.rows.length - visibleRows.length)} صف إضافي</button>
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="clx-excel-bottom-bar">
+            <div class="clx-excel-sheet-tabs">
+              ${sheets.map((s, si) => `
+                <button type="button" class="clx-excel-sheet-tab ${si === activeIdx ? 'active' : ''}" data-sidx="${si}">${escapeHtml(s.name)}</button>
+              `).join('')}
+            </div>
+            <div class="clx-excel-status" id="clx-xl-status">جاهز</div>
+          </div>
+        </div>`;
+
+      const updateSelectionUi = (r, c) => {
+        selectedCoord = { r, c };
+        hostEl.querySelectorAll('.clx-xl-cell.is-selected').forEach((el) => el.classList.remove('is-selected'));
+        hostEl.querySelectorAll('.clx-xl-col-hdr.is-active, .clx-xl-row-hdr.is-active').forEach((el) => el.classList.remove('is-active'));
+        const td = hostEl.querySelector(`.clx-xl-cell[data-r="${r}"][data-c="${c}"]`);
+        if (td) td.classList.add('is-selected');
+        const colHdr = hostEl.querySelector(`.clx-xl-col-hdr[data-c="${c}"]`);
+        if (colHdr) colHdr.classList.add('is-active');
+        const rowHdr = hostEl.querySelector(`.clx-xl-row-hdr[data-r="${r}"]`);
+        if (rowHdr) rowHdr.classList.add('is-active');
+        const nameBox = document.getElementById('clx-xl-name-box');
+        const formulaInp = document.getElementById('clx-xl-formula-inp');
+        const statusEl = document.getElementById('clx-xl-status');
+        if (nameBox) nameBox.textContent = `${excelColLetter(c)}${r}`;
+        const cellData = sheet.rows[r - 1]?.cells[c - 1];
+        if (formulaInp) formulaInp.value = cellData ? (cellData.formula || cellData.text || '') : '';
+        if (statusEl) {
+          const valInfo = cellData && cellData.numeric !== null ? `القيمة الرقمية: ${cellData.numeric}` : `ورقة: ${sheet.name}`;
+          statusEl.textContent = `${valInfo}  |  ${sheet.rtl ? 'يمين لليسار' : 'يسار لليمين'}`;
+        }
+      };
+
+      updateSelectionUi(selectedCoord.r, selectedCoord.c);
+
+      hostEl.querySelectorAll('.clx-xl-cell').forEach((td) => {
+        td.onclick = () => {
+          const r = Number(td.getAttribute('data-r') || 1);
+          const c = Number(td.getAttribute('data-c') || 1);
+          updateSelectionUi(r, c);
+        };
+      });
+
+      const viewportEl = document.getElementById('clx-xl-viewport');
+      if (viewportEl) {
+        viewportEl.onkeydown = (e) => {
+          let nr = selectedCoord.r;
+          let nc = selectedCoord.c;
+          if (e.key === 'ArrowDown') nr = Math.min(visibleRows.length, nr + 1);
+          else if (e.key === 'ArrowUp') nr = Math.max(1, nr - 1);
+          else if (e.key === 'ArrowRight') nc = sheet.rtl ? Math.max(1, nc - 1) : Math.min(sheet.colCount, nc + 1);
+          else if (e.key === 'ArrowLeft') nc = sheet.rtl ? Math.min(sheet.colCount, nc + 1) : Math.max(1, nc - 1);
+          else return;
+          e.preventDefault();
+          updateSelectionUi(nr, nc);
+          const targetTd = hostEl.querySelector(`.clx-xl-cell[data-r="${nr}"][data-c="${nc}"]`);
+          if (targetTd) targetTd.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        };
+      }
+
+      const gridToggle = document.getElementById('clx-xl-grid-toggle');
+      if (gridToggle) {
+        gridToggle.onchange = () => {
+          showGridlines = Boolean(gridToggle.checked);
+          viewportEl.classList.toggle('no-gridlines', !showGridlines);
+          onPrintableUpdate(buildExcelPrintableHtml(sheet, previewRes.filename, activeIdx, sheets.length, showGridlines));
+        };
+      }
+
+      const zoomSel = document.getElementById('clx-xl-zoom-sel');
+      if (zoomSel) {
+        zoomSel.onchange = () => {
+          zoomPct = Number(zoomSel.value || 100);
+          const tbl = viewportEl.querySelector('.clx-excel-grid-table');
+          if (tbl) tbl.style.zoom = String(zoomPct / 100);
+        };
+      }
+
+      const moreBtn = document.getElementById('clx-xl-more-btn');
+      if (moreBtn) {
+        moreBtn.onclick = () => {
+          renderRowCap += 1000;
+          renderActiveSheet();
+        };
+      }
+
+      hostEl.querySelectorAll('.clx-excel-sheet-tab').forEach((tb) => {
+        tb.onclick = () => {
+          activeIdx = Number(tb.getAttribute('data-sidx') || 0);
+          selectedCoord = { r: 1, c: 1 };
+          renderRowCap = 800;
+          renderActiveSheet();
+        };
+      });
+
+      onPrintableUpdate(buildExcelPrintableHtml(sheet, previewRes.filename, activeIdx, sheets.length, showGridlines));
+    };
+
+    renderActiveSheet();
+    return true;
+  }
+
+  function sanitizeDocxCssText(cssText) {
+    return String(cssText || '')
+      .replace(/@import\b[^;]*;?/gi, '')
+      .replace(/expression\s*\(/gi, 'invalid(')
+      .replace(/javascript\s*:/gi, 'invalid:');
+  }
+
+  function sanitizeDocxDomTree(rootEl) {
+    if (!rootEl) return;
+    rootEl.querySelectorAll('script, iframe, frame, frameset, object, embed, applet, base, link, meta, form').forEach((el) => el.remove());
+    rootEl.querySelectorAll('style').forEach((st) => {
+      st.textContent = sanitizeDocxCssText(st.textContent);
+    });
+    rootEl.querySelectorAll('*').forEach((el) => {
+      Array.from(el.attributes).forEach((attr) => {
+        const name = attr.name.toLowerCase();
+        const val = String(attr.value || '').trim();
+        const valCompact = val.replace(/[\u0000-\u0020\u00A0]+/g, '').toLowerCase();
+        if (name.startsWith('on') || name === 'srcdoc') {
+          el.removeAttribute(attr.name);
+        } else if (name === 'href' || name === 'src' || name === 'xlink:href' || name === 'action' || name === 'formaction') {
+          if (valCompact.startsWith('javascript:') || valCompact.startsWith('vbscript:') || valCompact.startsWith('data:text/html')) {
+            el.removeAttribute(attr.name);
+          }
+        }
+      });
+    });
+  }
+
+  async function mountWordDesktopViewer(hostEl, previewRes) {
+    if (!window.docx || !window.JSZip || !previewRes.data_b64) return null;
+    try {
+      const bytes = decodeBase64ToBytes(previewRes.data_b64);
+      const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+
+      hostEl.innerHTML = `
+        <div class="clx-word-workspace">
+          <div class="clx-word-chrome-bar">
+            <div class="clx-word-brand">
+              <span class="clx-word-app-badge" aria-hidden="true">W</span>
+              <span class="clx-word-filename">${escapeHtml(previewRes.filename || 'مستند Word')}</span>
+              <span class="clx-word-page-badge" id="clx-word-page-badge">جاري التنسيق...</span>
+            </div>
+            <div class="clx-word-tools">
+              <input type="text" id="clx-word-search-inp" class="clx-word-search-inp" placeholder="بحث في المستند..." />
+              <button type="button" class="clx-word-tool-btn" id="clx-word-search-next" title="التالي">↵</button>
+              <button type="button" class="clx-word-tool-btn" id="clx-word-zoom-out" title="تصغير">-</button>
+              <span class="clx-word-zoom-label" id="clx-word-zoom-label" dir="ltr">100%</span>
+              <button type="button" class="clx-word-tool-btn" id="clx-word-zoom-in" title="تكبير">+</button>
+              <button type="button" class="clx-word-tool-btn" id="clx-word-zoom-fit">ملائمة</button>
+            </div>
+          </div>
+          <div class="clx-word-stage" id="clx-word-stage">
+            <div id="clx-word-style-host"></div>
+            <div id="clx-word-pages-host" class="clx-word-pages-host"></div>
+          </div>
+        </div>`;
+
+      const stageEl = document.getElementById('clx-word-stage');
+      const styleHost = document.getElementById('clx-word-style-host');
+      const pagesHost = document.getElementById('clx-word-pages-host');
+      await window.docx.renderAsync(ab, pagesHost, styleHost, {
+        className: 'clx-docx-page',
+        inWrapper: true,
+        ignoreWidth: false,
+        ignoreHeight: false,
+        ignoreFonts: false,
+        breakPages: true,
+        ignoreLastRenderedPageBreak: true,
+        experimental: true,
+        trimXmlDeclaration: true,
+        useBase64URL: true,
+        renderHeaders: true,
+        renderFooters: true,
+        renderFootnotes: true,
+        renderEndnotes: true,
+      });
+
+      sanitizeDocxDomTree(styleHost);
+      sanitizeDocxDomTree(pagesHost);
+
+      const pageSections = Array.from(pagesHost.querySelectorAll('section.clx-docx-page'));
+      const totalPages = Math.max(1, pageSections.length);
+      const pageBadge = document.getElementById('clx-word-page-badge');
+      const zoomLabel = document.getElementById('clx-word-zoom-label');
+
+      const updatePageBadge = (cur = 1) => {
+        if (pageBadge) pageBadge.textContent = `صفحة ${cur} من ${totalPages}`;
+      };
+      updatePageBadge(1);
+
+      let currentZoom = 1;
+      const applyWordZoom = (z) => {
+        currentZoom = Math.max(0.45, Math.min(1.8, z));
+        pagesHost.style.zoom = String(currentZoom);
+        if (zoomLabel) zoomLabel.textContent = `${Math.round(currentZoom * 100)}%`;
+      };
+
+      const fitWordWidth = () => {
+        const firstPage = pageSections[0];
+        if (!firstPage || !stageEl) { applyWordZoom(1); return; }
+        const availW = Math.max(320, stageEl.clientWidth - 40);
+        const pageW = firstPage.offsetWidth || 794;
+        const fit = pageW > availW ? Number((availW / pageW).toFixed(2)) : 1;
+        applyWordZoom(fit);
+      };
+      fitWordWidth();
+
+      stageEl.onscroll = () => {
+        if (!pageSections.length) return;
+        const st = stageEl.scrollTop + stageEl.clientHeight * 0.35;
+        let cur = 1;
+        pageSections.forEach((sec, idx) => {
+          if (sec.offsetTop * currentZoom <= st) cur = idx + 1;
+        });
+        updatePageBadge(cur);
+      };
+
+      document.getElementById('clx-word-zoom-out').onclick = () => applyWordZoom(currentZoom - 0.1);
+      document.getElementById('clx-word-zoom-in').onclick = () => applyWordZoom(currentZoom + 0.1);
+      document.getElementById('clx-word-zoom-fit').onclick = fitWordWidth;
+
+      let searchHits = [];
+      let searchIdx = -1;
+      const runWordSearch = (advance) => {
+        const q = (document.getElementById('clx-word-search-inp').value || '').trim().toLowerCase();
+        pagesHost.querySelectorAll('.clx-word-hit').forEach((el) => el.classList.remove('clx-word-hit'));
+        if (!q) { searchHits = []; searchIdx = -1; return; }
+        if (!advance || searchHits.length === 0) {
+          searchHits = [];
+          const walker = document.createTreeWalker(pagesHost, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            if (node.nodeValue && node.nodeValue.toLowerCase().includes(q) && node.parentElement) {
+              searchHits.push(node.parentElement);
+            }
+          }
+          searchIdx = 0;
+        } else if (searchHits.length > 0) {
+          searchIdx = (searchIdx + 1) % searchHits.length;
+        }
+        const target = searchHits[searchIdx];
+        if (target) {
+          target.classList.add('clx-word-hit');
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else {
+          showToast('لم يتم العثور على النص داخل مستند Word.');
+        }
+      };
+      document.getElementById('clx-word-search-inp').onkeydown = (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); runWordSearch(true); }
+      };
+      document.getElementById('clx-word-search-next').onclick = () => runWordSearch(true);
+
+      return {
+        totalPages,
+        pageSections,
+        syncRangeDimming(parsedRange) {
+          pageSections.forEach((sec, idx) => {
+            const pNum = idx + 1;
+            const inRange = !parsedRange.isCustom || !parsedRange.valid || (pNum >= parsedRange.from && pNum <= parsedRange.to);
+            sec.classList.toggle('out-of-range', !inRange);
+          });
+        },
+        buildPrintableHtml(parsedRange) {
+          const stylesHtml = styleHost.innerHTML;
+          if (!pageSections.length) {
+            return `${stylesHtml}<div class="clx-docx-print-root">${pagesHost.innerHTML}</div>`;
+          }
+          const chosen = pageSections.filter((_, idx) => {
+            const pNum = idx + 1;
+            return !parsedRange.isCustom || (pNum >= parsedRange.from && pNum <= parsedRange.to);
+          });
+          return `${stylesHtml}<div class="clx-docx-print-root"><div class="clx-docx-page-wrapper">${chosen.map((s) => s.outerHTML).join('')}</div></div>`;
+        },
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function mountPdfDesktopViewer(hostEl, previewRes, { pdfBytes, onPagesUpdated, onRangeCheckNeeded }) {
+    const pdfDoc = await loadPdfJsDoc(pdfBytes);
+    if (!pdfDoc || pdfDoc.numPages <= 0) return null;
+
+    let cancelled = false;
+    state._previewCleanup = () => { cancelled = true; };
+
+    let zoomMode = 'fit'; // 'fit' or numeric string
+    let activeRenderId = 0;
+    const totalPages = pdfDoc.numPages;
+    const renderedList = [];
+    const pageTextCache = new Map();
+    let searchMatches = []; // [{ pageNum, el }]
+    let searchMatchIdx = -1;
+
+    hostEl.innerHTML = `
+      <div class="clx-pdf-workspace">
+        <div class="clx-pdf-chrome-bar">
+          <div class="clx-pdf-brand">
+            <span class="clx-pdf-app-badge" dir="ltr">PDF</span>
+            <span class="clx-pdf-filename">${escapeHtml(previewRes.filename || 'ملف PDF')}</span>
+          </div>
+          <div class="clx-pdf-nav-group">
+            <button type="button" class="clx-pdf-tool-btn" id="clx-pdf-prev-btn" title="الصفحة السابقة">▲</button>
+            <input type="number" id="clx-pdf-jump-inp" class="clx-pdf-jump-inp" dir="ltr" min="1" max="${totalPages}" value="1" />
+            <span class="clx-pdf-total-lbl" dir="ltr">/ ${totalPages}</span>
+            <button type="button" class="clx-pdf-tool-btn" id="clx-pdf-next-btn" title="الصفحة التالية">▼</button>
+          </div>
+          <div class="clx-pdf-zoom-group">
+            <button type="button" class="clx-pdf-tool-btn" id="clx-pdf-zoom-out" title="تصغير">-</button>
+            <select id="clx-pdf-zoom-sel" class="clx-pdf-zoom-sel" dir="ltr" aria-label="تكبير PDF">
+              <option value="fit" selected>ملائمة العرض</option>
+              <option value="0.75">75%</option>
+              <option value="1">100%</option>
+              <option value="1.25">125%</option>
+              <option value="1.5">150%</option>
+              <option value="2">200%</option>
+            </select>
+            <button type="button" class="clx-pdf-tool-btn" id="clx-pdf-zoom-in" title="تكبير">+</button>
+          </div>
+          <div class="clx-pdf-search-group">
+            <input type="text" id="clx-pdf-search-inp" class="clx-pdf-search-inp" placeholder="بحث داخل PDF..." />
+            <span id="clx-pdf-search-cnt" class="clx-pdf-search-cnt" dir="ltr"></span>
+            <button type="button" class="clx-pdf-tool-btn" id="clx-pdf-search-btn" title="بحث">↵</button>
+          </div>
+        </div>
+        <div id="clx-pdf-stage" class="clx-pdf-stage">
+          <div id="pp-pdf-pages-host" class="clx-pdf-pages"></div>
+        </div>
+      </div>`;
+
+    const stageEl = document.getElementById('clx-pdf-stage');
+    const pagesHost = document.getElementById('pp-pdf-pages-host');
+    const jumpInp = document.getElementById('clx-pdf-jump-inp');
+    const zoomSel = document.getElementById('clx-pdf-zoom-sel');
+    const searchInp = document.getElementById('clx-pdf-search-inp');
+    const searchCnt = document.getElementById('clx-pdf-search-cnt');
+
+    const computeCssScale = async (page) => {
+      if (zoomMode !== 'fit') return Number(zoomMode) || 1.25;
+      const baseVp = page.getViewport({ scale: 1 });
+      const availW = Math.max(320, (stageEl ? stageEl.clientWidth : 740) - 52);
+      return Math.max(0.6, Math.min(1.8, availW / baseVp.width));
+    };
+
+    const renderAllPages = async () => {
+      const myId = ++activeRenderId;
+      renderedList.length = 0;
+      pagesHost.innerHTML = '';
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      for (let pNum = 1; pNum <= totalPages; pNum += 1) {
+        if (cancelled || myId !== activeRenderId || !document.getElementById('pp-pdf-pages-host')) return;
+        const page = await pdfDoc.getPage(pNum);
+        const cssScale = await computeCssScale(page);
+        const cssVp = page.getViewport({ scale: cssScale });
+        const renderVp = page.getViewport({ scale: cssScale * dpr });
+
+        const card = document.createElement('div');
+        card.className = 'clx-pdf-page-card';
+        card.setAttribute('data-page', String(pNum));
+
+        const badge = document.createElement('div');
+        badge.className = 'clx-pdf-page-badge';
+        badge.textContent = `صفحة ${pNum} من ${totalPages}`;
+
+        const inner = document.createElement('div');
+        inner.className = 'clx-pdf-page-inner';
+        inner.style.width = `${Math.floor(cssVp.width)}px`;
+        inner.style.height = `${Math.floor(cssVp.height)}px`;
+        inner.style.setProperty('--scale-factor', String(cssScale));
+
+        const canvas = document.createElement('canvas');
+        canvas.className = 'clx-pdf-canvas';
+        canvas.width = Math.floor(renderVp.width);
+        canvas.height = Math.floor(renderVp.height);
+        canvas.style.width = `${Math.floor(cssVp.width)}px`;
+        canvas.style.height = `${Math.floor(cssVp.height)}px`;
+
+        const textLayerDiv = document.createElement('div');
+        textLayerDiv.className = 'textLayer clx-pdf-text-layer';
+
+        inner.appendChild(canvas);
+        inner.appendChild(textLayerDiv);
+        card.appendChild(badge);
+        card.appendChild(inner);
+        pagesHost.appendChild(card);
+
+        const ctx = canvas.getContext('2d');
+        await page.render({ canvasContext: ctx, viewport: renderVp }).promise;
+
+        // Render selectable text layer seamlessly on top of canvas
+        try {
+          let textContent = pageTextCache.get(pNum);
+          if (!textContent) {
+            textContent = await page.getTextContent();
+            pageTextCache.set(pNum, textContent);
+          }
+          if (window.pdfjsLib && typeof window.pdfjsLib.renderTextLayer === 'function') {
+            const task = window.pdfjsLib.renderTextLayer({
+              textContentSource: textContent,
+              container: textLayerDiv,
+              viewport: cssVp,
+              textDivs: [],
+            });
+            if (task && task.promise) await task.promise;
+          }
+        } catch (_) {
+          // Canvas already rendered cleanly
+        }
+
+        renderedList.push({ pageNum: pNum, canvas, card, textLayerDiv });
+        onPagesUpdated(renderedList);
+        onRangeCheckNeeded();
+      }
+    };
+
+    const scrollToPageNum = (pNum) => {
+      const clamped = Math.max(1, Math.min(totalPages, Number(pNum) || 1));
+      jumpInp.value = String(clamped);
+      const card = pagesHost.querySelector(`.clx-pdf-page-card[data-page="${clamped}"]`);
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+
+    stageEl.onscroll = () => {
+      const cards = pagesHost.querySelectorAll('.clx-pdf-page-card');
+      const st = stageEl.scrollTop + stageEl.clientHeight * 0.3;
+      let cur = 1;
+      cards.forEach((c) => {
+        if (c.offsetTop <= st) cur = Number(c.getAttribute('data-page') || 1);
+      });
+      if (document.activeElement !== jumpInp) jumpInp.value = String(cur);
+    };
+
+    document.getElementById('clx-pdf-prev-btn').onclick = () => scrollToPageNum(Number(jumpInp.value || 1) - 1);
+    document.getElementById('clx-pdf-next-btn').onclick = () => scrollToPageNum(Number(jumpInp.value || 1) + 1);
+    jumpInp.onchange = () => scrollToPageNum(jumpInp.value);
+
+    const stepZoom = (delta) => {
+      const steps = [0.75, 1, 1.25, 1.5, 2];
+      const curNum = zoomMode === 'fit' ? 1 : Number(zoomMode);
+      let next = delta > 0 ? steps.find((v) => v > curNum + 0.01) : [...steps].reverse().find((v) => v < curNum - 0.01);
+      if (!next) next = delta > 0 ? 2 : 0.75;
+      zoomMode = String(next);
+      zoomSel.value = zoomMode;
+      void renderAllPages();
+    };
+    document.getElementById('clx-pdf-zoom-out').onclick = () => stepZoom(-1);
+    document.getElementById('clx-pdf-zoom-in').onclick = () => stepZoom(1);
+    zoomSel.onchange = () => {
+      zoomMode = zoomSel.value || 'fit';
+      void renderAllPages();
+    };
+
+    const runPdfSearch = async () => {
+      const q = (searchInp.value || '').trim().toLowerCase();
+      pagesHost.querySelectorAll('.clx-pdf-hit').forEach((el) => el.classList.remove('clx-pdf-hit'));
+      if (!q) { searchMatches = []; searchMatchIdx = -1; searchCnt.textContent = ''; return; }
+      if (searchMatches.length === 0 || searchInp.dataset.lastQuery !== q) {
+        searchInp.dataset.lastQuery = q;
+        searchMatches = [];
+        for (let p = 1; p <= totalPages; p += 1) {
+          let tc = pageTextCache.get(p);
+          if (!tc) {
+            const pg = await pdfDoc.getPage(p);
+            tc = await pg.getTextContent();
+            pageTextCache.set(p, tc);
+          }
+          const fullStr = (tc.items || []).map((it) => it.str || '').join(' ').toLowerCase();
+          if (fullStr.includes(q)) {
+            const entry = renderedList.find((r) => r.pageNum === p);
+            let spanEl = null;
+            if (entry && entry.textLayerDiv) {
+              spanEl = Array.from(entry.textLayerDiv.querySelectorAll('span')).find((sp) => (sp.textContent || '').toLowerCase().includes(q)) || entry.card;
+            }
+            searchMatches.push({ pageNum: p, el: spanEl });
+          }
+        }
+        searchMatchIdx = 0;
+      } else if (searchMatches.length > 0) {
+        searchMatchIdx = (searchMatchIdx + 1) % searchMatches.length;
+      }
+      if (!searchMatches.length) {
+        searchCnt.textContent = '0/0';
+        showToast('لم يتم العثور على النص داخل ملف PDF.');
+        return;
+      }
+      const match = searchMatches[searchMatchIdx];
+      searchCnt.textContent = `${searchMatchIdx + 1}/${searchMatches.length}`;
+      if (match.el) {
+        match.el.classList.add('clx-pdf-hit');
+        match.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else {
+        scrollToPageNum(match.pageNum);
+      }
+    };
+    searchInp.onkeydown = (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); void runPdfSearch(); }
+    };
+    document.getElementById('clx-pdf-search-btn').onclick = () => void runPdfSearch();
+
+    void renderAllPages();
+    return { totalPages };
+  }
+
   async function openPrintPreviewModal({ title = 'عرض وتنسيق للطباعة', docId = 0, defaultOrientation = 'portrait', htmlBuilder = null }) {
     const [previewRes, printersRes] = await Promise.all([
       docId > 0 ? callBackend('get_document_preview', { doc_id: docId }) : Promise.resolve(null),
@@ -1076,15 +2160,18 @@
     const stampText = formatPrintStampText();
     const docKind = previewRes && previewRes.ok ? String(previewRes.kind || '') : '';
     const isRichDoc = Boolean(docId > 0 && previewRes && previewRes.ok && ['pdf', 'table', 'docx', 'text'].includes(docKind));
+    const isNativeDesktopDoc = Boolean(docId > 0 && previewRes && previewRes.ok && ['pdf', 'table', 'docx'].includes(docKind));
     const canWebviewPrint = Boolean(
       htmlBuilder ||
       (previewRes && previewRes.ok && ['image', 'text', 'table', 'docx', 'pdf'].includes(docKind))
     );
 
     openModal(title, `
-      <div class="clx-print-preview-layout">
-        <div class="clx-print-controls">
-          <div style="font-weight:800;font-size:14px;">إعدادات التنسيق والطباعة</div>
+      <div class="clx-print-preview-layout" id="pp-layout-root">
+        <div class="clx-print-controls" id="pp-controls-panel">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="font-weight:800;font-size:14px;">إعدادات التنسيق والطباعة</div>
+          </div>
           <div class="clx-field">
             <label for="pp-paper">حجم الورق</label>
             <select id="pp-paper" class="clx-select">
@@ -1164,14 +2251,22 @@
           </div>
         </div>
 
-        <div class="clx-print-canvas-wrap">
-          <div id="pp-paper-sheet" class="clx-print-paper orient-${defaultOrientation} ${isRichDoc ? 'doc-mode' : ''}">
-            <div id="pp-paper-inner"></div>
-            <div id="pp-paper-stamp" class="clx-print-paper-stamp">${escapeHtml(stampText)}</div>
+        <div class="clx-print-canvas-col">
+          <div class="clx-preview-topbar">
+            <button type="button" class="clx-btn clx-btn-secondary" id="pp-toggle-sidebar-btn" style="padding:5px 12px;font-size:12px;">إخفاء لوحة الطباعة (عرض كامل)</button>
+            <span style="font-size:12px;color:var(--clx-ink-muted);">${escapeHtml(previewRes && previewRes.filename ? previewRes.filename : title)}</span>
+          </div>
+          <div class="clx-print-canvas-wrap ${isNativeDesktopDoc ? 'is-native-viewer' : ''}">
+            <div id="pp-paper-sheet" class="clx-print-paper orient-${defaultOrientation} ${isRichDoc ? 'doc-mode' : ''} ${isNativeDesktopDoc ? 'is-native-viewer' : ''}">
+              <div id="pp-paper-inner"></div>
+              <div id="pp-paper-stamp" class="clx-print-paper-stamp">${escapeHtml(stampText)}</div>
+            </div>
           </div>
         </div>
       </div>
     `, async () => {
+      const layoutRoot = document.getElementById('pp-layout-root');
+      const toggleSidebarBtn = document.getElementById('pp-toggle-sidebar-btn');
       const paperSel = document.getElementById('pp-paper');
       const orientSel = document.getElementById('pp-orient');
       const marginSel = document.getElementById('pp-margin');
@@ -1187,19 +2282,32 @@
       const msgEl = document.getElementById('pp-msg');
 
       let printableInnerHtml = '';
-      let pdfRenderedPages = []; // [{ pageNum, canvas }]
+      let wordViewerCtrl = null;
+      let pdfRenderedPages = []; // [{ pageNum, canvas, card }]
       let knownTotalPages = 0;
+      let usingNativeWordOrExcelOrPdf = false;
+
+      if (toggleSidebarBtn && layoutRoot) {
+        toggleSidebarBtn.onclick = () => {
+          const collapsed = layoutRoot.classList.toggle('is-sidebar-collapsed');
+          toggleSidebarBtn.textContent = collapsed ? 'إظهار لوحة الطباعة' : 'إخفاء لوحة الطباعة (عرض كامل)';
+        };
+      }
 
       const syncRangeInputsUi = () => {
         const isCustom = rangeModeSel.value === 'custom';
         rangeInputsWrap.classList.toggle('hidden', !isCustom);
         if (pdfRenderedPages.length > 0) {
-          const parsed = parseCustomPageRange(rangeModeSel.value, pageFromInp.value, pageToInp.value, pdfRenderedPages.length);
+          const parsed = parseCustomPageRange(rangeModeSel.value, pageFromInp.value, pageToInp.value, knownTotalPages || pdfRenderedPages.length);
           pdfRenderedPages.forEach(({ pageNum, card }) => {
             if (!card) return;
             const inRange = !isCustom || !parsed.valid || (pageNum >= parsed.from && pageNum <= parsed.to);
             card.classList.toggle('out-of-range', !inRange);
           });
+        }
+        if (wordViewerCtrl) {
+          const parsed = parseCustomPageRange(rangeModeSel.value, pageFromInp.value, pageToInp.value, wordViewerCtrl.totalPages);
+          wordViewerCtrl.syncRangeDimming(parsed);
         }
       };
 
@@ -1207,8 +2315,8 @@
         const orient = orientSel.value;
         const margin = marginSel.value;
         const scale = Number(scaleSel.value || 1);
-        sheetEl.className = `clx-print-paper orient-${orient} ${isRichDoc ? 'doc-mode' : ''} ${margin === 'narrow' ? 'margin-narrow' : (margin === 'none' ? 'margin-none' : '')}`;
-        sheetEl.style.transform = scale === 1 ? 'none' : `scale(${scale})`;
+        sheetEl.className = `clx-print-paper orient-${orient} ${isRichDoc ? 'doc-mode' : ''} ${usingNativeWordOrExcelOrPdf ? 'is-native-viewer' : ''} ${margin === 'narrow' ? 'margin-narrow' : (margin === 'none' ? 'margin-none' : '')}`;
+        sheetEl.style.transform = (!usingNativeWordOrExcelOrPdf && scale !== 1) ? `scale(${scale})` : 'none';
       };
       paperSel.onchange = syncPreviewLayout;
       orientSel.onchange = syncPreviewLayout;
@@ -1248,71 +2356,54 @@
             <pre class="clx-txt-sheet" dir="auto">${escapeHtml(decodedText)}</pre>`;
           innerEl.innerHTML = printableInnerHtml;
         } else if (previewRes.kind === 'docx') {
-          innerEl.innerHTML = '<div class="clx-loading-state">جاري تحميل مستند Word...</div>';
-          let renderedHtml = '';
-          try {
-            if (window.mammoth && previewRes.data_b64) {
-              const bytes = decodeBase64ToBytes(previewRes.data_b64);
-              const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-              const resDocx = await window.mammoth.convertToHtml({ arrayBuffer: ab });
-              if (resDocx && resDocx.value) {
-                renderedHtml = `<div class="clx-docx-sheet" dir="auto">${sanitizePreviewHtml(resDocx.value)}</div>`;
-              }
-            }
-          } catch (_) {
-            renderedHtml = '';
-          }
-          if (!renderedHtml && previewRes.text) {
-            renderedHtml = `<pre class="clx-txt-sheet" dir="auto">${escapeHtml(previewRes.text)}</pre>`;
-          }
-          if (!renderedHtml) {
-            innerEl.innerHTML = `<div class="clx-error-banner">تعذرت قراءة محتوى ملف Word داخل البرنامج — يمكنك فتحه بالبرنامج الخارجي.</div>`;
+          innerEl.innerHTML = '<div class="clx-loading-state">جاري فتح مستند Word بتنسيقه الأصلي...</div>';
+          wordViewerCtrl = await mountWordDesktopViewer(innerEl, previewRes);
+          if (wordViewerCtrl) {
+            usingNativeWordOrExcelOrPdf = true;
+            knownTotalPages = wordViewerCtrl.totalPages;
+            pageFromInp.max = String(knownTotalPages);
+            pageToInp.max = String(knownTotalPages);
+            pageToInp.value = String(knownTotalPages);
+            syncPreviewLayout();
+            syncRangeInputsUi();
           } else {
-            printableInnerHtml = `
-              <div class="clx-pdf-header">
-                <strong>${escapeHtml(previewRes.filename || 'مستند Word')}</strong>
-                <span dir="ltr" style="font-size:11px;color:#475569;">DOCX</span>
-              </div>
-              ${renderedHtml}`;
-            innerEl.innerHTML = printableInnerHtml;
-          }
-        } else if (previewRes.kind === 'table') {
-          innerEl.innerHTML = '<div class="clx-loading-state">جاري تجهيز جدول Excel...</div>';
-          let builtWorkbook = false;
-          if (window.XLSX && previewRes.data_b64) {
+            let renderedHtml = '';
             try {
-              const bytes = decodeBase64ToBytes(previewRes.data_b64);
-              const wb = window.XLSX.read(bytes, { type: 'array', cellDates: true });
-              const sheetNames = Array.isArray(wb.SheetNames) ? wb.SheetNames : [];
-              if (sheetNames.length > 0) {
-                builtWorkbook = true;
-                let activeIdx = 0;
-                const renderSheetTab = (idx) => {
-                  activeIdx = idx;
-                  const sName = sheetNames[idx];
-                  const ws = wb.Sheets[sName];
-                  const htmlTable = sanitizePreviewHtml(window.XLSX.utils.sheet_to_html(ws, { editable: false }));
-                  const headerHtml = `
-                    <div class="clx-pdf-header">
-                      <strong>${escapeHtml(previewRes.filename || 'ملف Excel')} — ${escapeHtml(sName)}</strong>
-                      <span style="font-size:11px;color:#475569;">ورقة ${idx + 1} من ${sheetNames.length}</span>
-                    </div>`;
-                  printableInnerHtml = `${headerHtml}<div class="clx-xlsx-sheet-box" dir="auto">${htmlTable}</div>`;
-                  const tabsHtml = sheetNames.length > 1
-                    ? `<div class="clx-xlsx-tabs">${sheetNames.map((n, si) => `<button type="button" class="clx-xlsx-tab ${si === activeIdx ? 'active' : ''}" data-sidx="${si}">${escapeHtml(n)}</button>`).join('')}</div>`
-                    : '';
-                  innerEl.innerHTML = `${headerHtml}${tabsHtml}<div class="clx-xlsx-sheet-box" dir="auto">${htmlTable}</div>`;
-                  innerEl.querySelectorAll('.clx-xlsx-tab').forEach((tb) => {
-                    tb.onclick = () => renderSheetTab(Number(tb.getAttribute('data-sidx') || 0));
-                  });
-                };
-                renderSheetTab(0);
+              if (window.mammoth && previewRes.data_b64) {
+                const bytes = decodeBase64ToBytes(previewRes.data_b64);
+                const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+                const resDocx = await window.mammoth.convertToHtml({ arrayBuffer: ab });
+                if (resDocx && resDocx.value) {
+                  renderedHtml = `<div class="clx-docx-sheet" dir="auto">${sanitizePreviewHtml(resDocx.value)}</div>`;
+                }
               }
             } catch (_) {
-              builtWorkbook = false;
+              renderedHtml = '';
+            }
+            if (!renderedHtml && previewRes.text) {
+              renderedHtml = `<pre class="clx-txt-sheet" dir="auto">${escapeHtml(previewRes.text)}</pre>`;
+            }
+            if (!renderedHtml) {
+              innerEl.innerHTML = `<div class="clx-error-banner">تعذرت قراءة محتوى ملف Word داخل البرنامج — يمكنك فتحه بالبرنامج الخارجي.</div>`;
+            } else {
+              printableInnerHtml = `
+                <div class="clx-pdf-header">
+                  <strong>${escapeHtml(previewRes.filename || 'مستند Word')}</strong>
+                  <span dir="ltr" style="font-size:11px;color:#475569;">DOCX</span>
+                </div>
+                ${renderedHtml}`;
+              innerEl.innerHTML = printableInnerHtml;
             }
           }
-          if (!builtWorkbook) {
+        } else if (previewRes.kind === 'table') {
+          innerEl.innerHTML = '<div class="clx-loading-state">جاري فتح جدول Excel بتصميمه الكامل...</div>';
+          const okExcel = await mountExcelDesktopViewer(innerEl, previewRes, (printHtml) => {
+            printableInnerHtml = printHtml;
+          });
+          if (okExcel) {
+            usingNativeWordOrExcelOrPdf = true;
+            syncPreviewLayout();
+          } else {
             const rows = Array.isArray(previewRes.rows) ? previewRes.rows : [];
             const headRow = rows[0] || [];
             const bodyRows = rows.slice(1);
@@ -1334,48 +2425,20 @@
             innerEl.innerHTML = printableInnerHtml;
           }
         } else if (previewRes.kind === 'pdf') {
-          innerEl.innerHTML = '<div class="clx-loading-state">جاري عرض صفحات PDF...</div>';
+          innerEl.innerHTML = '<div class="clx-loading-state">جاري فتح مستند PDF بدقة عالية...</div>';
           const pdfBytes = decodeBase64ToBytes(previewRes.data_b64 || '');
-          let pdfDoc = null;
-          try {
-            pdfDoc = await loadPdfJsDoc(pdfBytes);
-          } catch (_) {
-            pdfDoc = null;
-          }
-          if (pdfDoc && pdfDoc.numPages > 0) {
-            knownTotalPages = pdfDoc.numPages;
-            pageFromInp.max = String(pdfDoc.numPages);
-            pageToInp.max = String(pdfDoc.numPages);
-            pageToInp.value = String(pdfDoc.numPages);
-            innerEl.innerHTML = `
-              <div class="clx-doc-toolbar-note">
-                <strong>${escapeHtml(previewRes.filename || 'ملف PDF')}</strong>
-                <span>عدد الصفحات: ${pdfDoc.numPages}</span>
-              </div>
-              <div id="pp-pdf-pages-host" class="clx-pdf-pages"></div>`;
-            const host = document.getElementById('pp-pdf-pages-host');
-            const renderScale = pdfDoc.numPages > 25 ? 1.25 : 1.5;
-            for (let pNum = 1; pNum <= pdfDoc.numPages; pNum += 1) {
-              if (!document.getElementById('pp-pdf-pages-host')) break;
-              const page = await pdfDoc.getPage(pNum);
-              const viewport = page.getViewport({ scale: renderScale });
-              const card = document.createElement('div');
-              card.className = 'clx-pdf-page-card';
-              card.setAttribute('data-page', String(pNum));
-              const badge = document.createElement('div');
-              badge.className = 'clx-pdf-page-badge';
-              badge.textContent = `صفحة ${pNum} من ${pdfDoc.numPages}`;
-              const canvas = document.createElement('canvas');
-              canvas.className = 'clx-pdf-canvas';
-              canvas.width = Math.floor(viewport.width);
-              canvas.height = Math.floor(viewport.height);
-              card.appendChild(badge);
-              card.appendChild(canvas);
-              host.appendChild(card);
-              const ctx = canvas.getContext('2d');
-              await page.render({ canvasContext: ctx, viewport }).promise;
-              pdfRenderedPages.push({ pageNum: pNum, canvas, card });
-            }
+          const pdfRes = await mountPdfDesktopViewer(innerEl, previewRes, {
+            pdfBytes,
+            onPagesUpdated: (list) => { pdfRenderedPages = list; },
+            onRangeCheckNeeded: syncRangeInputsUi,
+          });
+          if (pdfRes && pdfRes.totalPages > 0) {
+            usingNativeWordOrExcelOrPdf = true;
+            knownTotalPages = pdfRes.totalPages;
+            pageFromInp.max = String(pdfRes.totalPages);
+            pageToInp.max = String(pdfRes.totalPages);
+            pageToInp.value = String(pdfRes.totalPages);
+            syncPreviewLayout();
             syncRangeInputsUi();
           } else {
             state._previewBlobUrl = decodeBase64ToBlobUrl(previewRes.data_b64 || '', 'application/pdf');
@@ -1442,7 +2505,10 @@
         const exportSheet = document.getElementById('clx-pdf-export-sheet');
         let bodyHtml = printableInnerHtml;
         let preSliced = false;
-        if (pdfRenderedPages.length > 0) {
+        if (wordViewerCtrl) {
+          bodyHtml = wordViewerCtrl.buildPrintableHtml(parsedRange);
+          preSliced = Boolean(parsedRange.isCustom && wordViewerCtrl.pageSections.length > 0);
+        } else if (pdfRenderedPages.length > 0) {
           const chosen = parsedRange.isCustom
             ? pdfRenderedPages.filter((p) => p.pageNum >= parsedRange.from && p.pageNum <= parsedRange.to)
             : pdfRenderedPages;

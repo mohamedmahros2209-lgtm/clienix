@@ -941,8 +941,12 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
     else if (ext == ".svg") { kind = "image"; mime = "image/svg+xml"; }
     else if (ext == ".pdf") { kind = "pdf"; mime = "application/pdf"; }
     else if (ext == ".xlsx") { kind = "table"; mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"; }
+    else if (ext == ".xlsm") { kind = "table"; mime = "application/vnd.ms-excel.sheet.macroEnabled.12"; }
+    else if (ext == ".xlsb") { kind = "table"; mime = "application/vnd.ms-excel.sheet.binary.macroEnabled.12"; }
+    else if (ext == ".xls") { kind = "table"; mime = "application/vnd.ms-excel"; }
+    else if (ext == ".csv") { kind = "table"; mime = "text/csv;charset=utf-8"; }
     else if (ext == ".docx") { kind = "docx"; mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"; }
-    else if (ext == ".txt" || ext == ".csv" || ext == ".log" || ext == ".json" || ext == ".xml") {
+    else if (ext == ".txt" || ext == ".log" || ext == ".json" || ext == ".xml") {
       kind = "text";
       mime = "text/plain;charset=utf-8";
     }
@@ -984,29 +988,31 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
       return out;
     }
 
-    if (ext == ".xlsx") {
+    if (kind == "table") {
       if (sz > 15ULL * 1024ULL * 1024ULL) {
         out["kind"] = "external";
-        out["note"] = "ملف Excel كبير جدًا للمعاينة المباشرة.";
+        out["note"] = "ملف الجدول كبير جدًا للمعاينة المباشرة.";
         return out;
       }
       std::vector<uint8_t> bytes;
       if (!read_file_bytes(bytes)) {
-        return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة ملف Excel."}});
+        return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة ملف الجدول."}});
       }
       out["data_b64"] = encode_base64_bytes(bytes);
-      std::vector<std::vector<std::string>> rows;
-      std::string xerr;
-      if (xlsx_compat::parse_xlsx_bytes(bytes, rows, xerr)) {
-        JsonValue arr = JsonValue::array();
-        const size_t cap = std::min<size_t>(rows.size(), 500);
-        for (size_t ri = 0; ri < cap; ++ri) {
-          JsonValue rarr = JsonValue::array();
-          for (const auto& cell : rows[ri]) rarr.as_array_mut().push_back(JsonValue(cell));
-          arr.as_array_mut().push_back(std::move(rarr));
+      if (ext == ".xlsx") {
+        std::vector<std::vector<std::string>> rows;
+        std::string xerr;
+        if (xlsx_compat::parse_xlsx_bytes(bytes, rows, xerr)) {
+          JsonValue arr = JsonValue::array();
+          const size_t cap = std::min<size_t>(rows.size(), 500);
+          for (size_t ri = 0; ri < cap; ++ri) {
+            JsonValue rarr = JsonValue::array();
+            for (const auto& cell : rows[ri]) rarr.as_array_mut().push_back(JsonValue(cell));
+            arr.as_array_mut().push_back(std::move(rarr));
+          }
+          out["rows"] = arr;
+          out["total_rows"] = static_cast<int64_t>(rows.size());
         }
-        out["rows"] = arr;
-        out["total_rows"] = static_cast<int64_t>(rows.size());
       }
       return out;
     }
