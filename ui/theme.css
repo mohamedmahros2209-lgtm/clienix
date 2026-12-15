@@ -1049,9 +1049,7 @@ button, input, select, textarea {
 }
 
 .clx-table thead {
-  position: sticky;
-  top: 0;
-  z-index: 8;
+  position: static;
 }
 
 .clx-table th {
@@ -1479,78 +1477,6 @@ button, input, select, textarea {
     border-radius: 4px;
     z-index: 9999;
   }
-  .clx-pdf-print-page {
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    page-break-after: always;
-    break-after: page;
-  }
-  .clx-pdf-print-page:last-child {
-    page-break-after: auto;
-    break-after: auto;
-  }
-  .clx-pdf-print-page img {
-    max-width: 100%;
-    max-height: 95vh;
-    width: auto;
-    height: auto;
-    display: block;
-    margin: 0 auto;
-    object-fit: contain;
-  }
-  .clx-txt-sheet {
-    margin: 0;
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-family: "Segoe UI", "Tahoma", monospace;
-    font-size: 11px;
-    line-height: 1.65;
-    color: #0b2247;
-  }
-  .clx-docx-sheet,
-  .clx-xlsx-sheet-box {
-    color: #0b2247;
-    font-size: 11.5px;
-    line-height: 1.65;
-  }
-  .clx-xlsx-sheet-box table,
-  .clx-docx-sheet table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 10.5px;
-  }
-  .clx-xlsx-sheet-box th,
-  .clx-xlsx-sheet-box td,
-  .clx-docx-sheet th,
-  .clx-docx-sheet td {
-    border: 1px solid #cbd5e1;
-    padding: 4px 6px;
-    text-align: right;
-  }
-  .clx-xlsx-print-table {
-    border-collapse: collapse;
-    font-size: 10.5px;
-    color: #0b2247;
-  }
-  .clx-xlsx-print-table td {
-    padding: 3px 6px;
-  }
-  .clx-docx-print-root .clx-docx-page-wrapper {
-    background: transparent !important;
-    padding: 0 !important;
-    display: block !important;
-  }
-  .clx-docx-print-root section.clx-docx-page {
-    box-shadow: none !important;
-    margin: 0 auto !important;
-    page-break-after: always;
-    break-after: page;
-  }
-  .clx-docx-print-root section.clx-docx-page:last-child {
-    page-break-after: auto;
-    break-after: auto;
-  }
 }
 
 /* ==================== SELECTED ROW & PENCIL QUICK EDIT ==================== */
@@ -1738,9 +1664,9 @@ button, input, select, textarea {
 
 /* ==================== PRINT PREVIEW MODAL ==================== */
 .clx-modal.clx-modal-xl {
-  max-width: 1380px;
-  width: 97vw;
-  max-height: 94vh;
+  max-width: 1120px;
+  width: 96vw;
+  max-height: 92vh;
   display: flex;
   flex-direction: column;
 }
@@ -1748,16 +1674,8 @@ button, input, select, textarea {
 .clx-print-preview-layout {
   display: grid;
   grid-template-columns: 270px minmax(0, 1fr);
-  gap: 14px;
-  min-height: 580px;
-}
-
-.clx-print-preview-layout.is-sidebar-collapsed {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.clx-print-preview-layout.is-sidebar-collapsed .clx-print-controls {
-  display: none;
+  gap: 16px;
+  min-height: 520px;
 }
 
 @media (max-width: 820px) {
@@ -1774,30 +1692,10 @@ button, input, select, textarea {
   border: 1px solid var(--clx-border);
   border-radius: 12px;
   padding: 14px;
-  max-height: 79vh;
-  overflow-y: auto;
 }
 
 .clx-print-controls .clx-field {
   margin-bottom: 4px;
-}
-
-.clx-print-canvas-col {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
-.clx-preview-topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 10px;
-  border-radius: 10px;
-  background: var(--clx-surface-alt);
-  border: 1px solid var(--clx-border);
 }
 
 .clx-print-canvas-wrap {
@@ -1805,19 +1703,11 @@ button, input, select, textarea {
   border-radius: 12px;
   padding: 18px;
   overflow: auto;
-  max-height: 74vh;
+  max-height: 68vh;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 14px;
-}
-
-.clx-print-canvas-wrap.is-native-viewer {
-  padding: 0;
-  background: #e2e8f0;
-  overflow: hidden;
-  height: 74vh;
-  align-items: stretch;
 }
 
 .clx-print-paper {
@@ -1830,29 +1720,6 @@ button, input, select, textarea {
   border-radius: 4px;
   padding: 14mm 12mm 16mm;
   transform-origin: top center;
-}
-
-.clx-print-paper.is-native-viewer {
-  max-width: none !important;
-  min-height: 0 !important;
-  height: 100%;
-  padding: 0 !important;
-  box-shadow: none;
-  border-radius: 12px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.clx-print-paper.is-native-viewer #pp-paper-inner {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.clx-print-paper.is-native-viewer .clx-print-paper-stamp {
-  display: none;
 }
 
 .clx-print-paper.orient-portrait {
@@ -2016,732 +1883,80 @@ button, input, select, textarea {
   font-weight: 700;
 }
 
-/* ==================== PRINT RANGE, DOCUMENT PREVIEW, SUBFILE RBAC & REPORT SELECTION ==================== */
-.clx-range-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 8px;
-}
 
-.clx-print-paper.doc-mode {
-  padding: 12mm 10mm 16mm;
-}
-
-.clx-txt-sheet {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-family: "Segoe UI", "Tahoma", monospace;
-  font-size: 12.5px;
-  line-height: 1.7;
-  color: #0b2247;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  padding: 12px 14px;
-}
-
-.clx-docx-sheet {
-  font-size: 13px;
-  line-height: 1.75;
-  color: #0b2247;
-  overflow-x: auto;
-}
-
-.clx-docx-sheet p {
-  margin: 0 0 8px;
-}
-
-.clx-docx-sheet h1,
-.clx-docx-sheet h2,
-.clx-docx-sheet h3,
-.clx-docx-sheet h4 {
-  color: #0b2247;
-  margin: 12px 0 6px;
-}
-
-.clx-docx-sheet img {
-  max-width: 100%;
-  height: auto;
-}
-
-.clx-docx-sheet table,
-.clx-xlsx-sheet-box table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11.5px;
-  color: #0b2247;
-}
-
-.clx-docx-sheet th,
-.clx-docx-sheet td,
-.clx-xlsx-sheet-box th,
-.clx-xlsx-sheet-box td {
-  border: 1px solid #cbd5e1;
-  padding: 5px 8px;
-  text-align: right;
-}
-
-.clx-docx-sheet th,
-.clx-xlsx-sheet-box tr:first-child td,
-.clx-xlsx-sheet-box th {
-  background: #f1f5f9;
-  font-weight: 700;
-}
-
-.clx-xlsx-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 10px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid #e2e8f0;
-}
-
-.clx-xlsx-tab {
-  border: 1px solid #cbd5e1;
-  background: #f8fafc;
-  color: #334155;
-  border-radius: 8px;
-  padding: 5px 11px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-}
-
-.clx-xlsx-tab:hover {
-  background: #e0f2fe;
-  border-color: #38bdf8;
-  color: #0369a1;
-}
-
-.clx-xlsx-tab.active {
-  background: #0b2247;
-  border-color: #0b2247;
-  color: #ffffff;
-}
-
-.clx-xlsx-sheet-box {
-  width: 100%;
-  overflow-x: auto;
-}
-
-.clx-doc-toolbar-note {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  margin-bottom: 12px;
-  border-radius: 8px;
-  background: #f1f5f9;
-  border: 1px solid #cbd5e1;
-  font-size: 12px;
-  color: #0b2247;
-}
-
-.clx-pdf-pages {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 16px;
-}
-
-.clx-pdf-page-card {
-  position: relative;
-  background: #ffffff;
-  border: 1px solid #3f4448;
-  border-radius: 4px;
-  padding: 0;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-  transition: opacity 0.2s ease, filter 0.2s ease;
-}
-
-.clx-pdf-page-card.out-of-range {
-  opacity: 0.32;
-  filter: grayscale(0.7);
-}
-
-.clx-pdf-page-badge {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 5;
-  padding: 2px 9px;
-  border-radius: 4px;
-  background: rgba(15, 23, 42, 0.78);
-  color: #f8fafc;
-  font-size: 11px;
-  font-weight: 700;
-  pointer-events: none;
-}
-
-.clx-pdf-page-inner {
-  position: relative;
-  margin: 0 auto;
-  background: #ffffff;
-  overflow: hidden;
-}
-
-.clx-pdf-canvas {
-  display: block;
-  border-radius: 2px;
-}
-
-.clx-pdf-text-layer {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  opacity: 0.25;
-  line-height: 1;
-  text-size-adjust: none;
-  transform-origin: 0 0;
-  z-index: 2;
-}
-
-.clx-pdf-text-layer :is(span, br) {
-  color: transparent;
-  position: absolute;
-  white-space: pre;
-  cursor: text;
-  transform-origin: 0% 0%;
-}
-
-.clx-pdf-text-layer ::selection {
-  background: #0284c7;
-}
-
-.clx-pdf-hit {
-  background: #fde047 !important;
-  color: #0f172a !important;
-  border-radius: 3px;
-}
-
-.clx-pdf-print-page {
-  margin-bottom: 10px;
-}
-
-.clx-pdf-print-page img {
-  max-width: 100%;
-  height: auto;
-  display: block;
-  margin: 0 auto;
-}
-
-/* ==================== NATIVE DESKTOP WORD / EXCEL / PDF WORKSPACES ==================== */
-.clx-word-workspace,
-.clx-excel-workspace,
-.clx-pdf-workspace {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  width: 100%;
-  overflow: hidden;
-  border-radius: 12px;
-}
-
-/* Microsoft Word Desktop Chrome */
-.clx-word-chrome-bar {
+/* User modal: per-file permissions under a client */
+.um-files-box {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 14px;
-  background: #185abd;
-  color: #ffffff;
-  flex-shrink: 0;
-}
-
-.clx-word-brand,
-.clx-excel-brand,
-.clx-pdf-brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.clx-word-app-badge,
-.clx-excel-app-badge,
-.clx-pdf-app-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  font-weight: 800;
-  font-size: 13px;
-  background: rgba(255, 255, 255, 0.2);
-  color: #ffffff;
-  flex-shrink: 0;
-}
-
-.clx-pdf-app-badge {
-  width: auto;
-  padding: 0 7px;
-  background: #dc2626;
-  font-size: 11px;
-}
-
-.clx-word-filename,
-.clx-excel-filename,
-.clx-pdf-filename {
-  font-size: 13px;
-  font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 280px;
-}
-
-.clx-word-page-badge {
-  font-size: 11.5px;
-  font-weight: 600;
-  background: rgba(255, 255, 255, 0.16);
-  padding: 3px 9px;
-  border-radius: 6px;
-}
-
-.clx-word-tools,
-.clx-excel-tools {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.clx-word-search-inp,
-.clx-pdf-search-inp {
-  width: 150px;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  gap: 6px 16px;
+  margin: 0 26px 8px 0;
+  padding: 6px 12px;
+  border-right: 2px solid var(--clx-border);
   font-size: 12px;
-  outline: none;
 }
+.um-files-box.hidden { display: none; }
+.um-files-title { color: var(--clx-ink-muted); font-weight: 700; }
+.um-file-opt { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 
-.clx-word-search-inp::placeholder,
-.clx-pdf-search-inp::placeholder {
-  color: rgba(255, 255, 255, 0.72);
+
+/* ===== Document viewer (PDF / Word / Excel / text) + print range ===== */
+.clx-print-paper.has-viewer {
+  max-width: 980px;
+  padding: 10px 10px 28px;
+  background: #eef2f7;
 }
-
-.clx-word-tool-btn,
-.clx-pdf-tool-btn {
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
-  border-radius: 6px;
-  padding: 4px 9px;
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
+.clx-vw-root { width: 100%; }
+.clx-vw-loading { padding: 40px 10px; text-align: center; color: #475569; font-size: 13px; }
+.clx-vw-note {
+  font-size: 12px; color: #92400e; background: #fef3c7; border: 1px solid #fcd34d;
+  border-radius: 8px; padding: 6px 10px; margin: 0 0 8px;
 }
-
-.clx-word-tool-btn:hover,
-.clx-pdf-tool-btn:hover {
-  background: rgba(255, 255, 255, 0.28);
+.clx-vw-pdf { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.clx-vw-page { position: relative; background: #ffffff; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.28); max-width: 100%; }
+.clx-vw-page canvas { display: block; max-width: 100%; height: auto !important; }
+.clx-vw-page-no {
+  position: absolute; top: 6px; left: 8px; z-index: 2; pointer-events: none;
+  font-size: 10px; color: #ffffff; background: rgba(15, 23, 42, 0.65);
+  border-radius: 8px; padding: 1px 7px;
 }
-
-.clx-word-zoom-label {
-  font-size: 12px;
-  font-weight: 700;
-  min-width: 42px;
-  text-align: center;
+.clx-vw-docx { width: 100%; overflow-x: auto; }
+.clx-vw-xlsx { width: 100%; }
+.clx-vw-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.clx-vw-tab {
+  border: 1px solid #cbd5e1; background: #ffffff; color: #0b2247; border-radius: 8px 8px 0 0;
+  padding: 4px 12px; font-size: 12px; cursor: pointer; font-family: inherit;
 }
-
-.clx-word-stage {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  background: #e5e7eb;
-  padding: 18px 16px 28px;
-  direction: ltr;
+.clx-vw-tab.active { background: #0b2247; color: #ffffff; border-color: #0b2247; }
+.clx-vw-sheet { overflow: auto; max-height: 58vh; background: #ffffff; color: #0b2247; }
+.clx-vw-sheet table, .clx-print-sheet table { border-collapse: collapse; font-size: 12px; color: #0b2247; }
+.clx-vw-sheet td, .clx-vw-sheet th, .clx-print-sheet td, .clx-print-sheet th {
+  border: 1px solid #cbd5e1; padding: 3px 8px; white-space: pre-wrap; vertical-align: top;
 }
-
-.clx-word-pages-host .clx-docx-page-wrapper {
-  background: transparent !important;
-  padding: 0 !important;
-  display: flex !important;
-  flex-direction: column;
-  align-items: center;
-  gap: 18px;
+.clx-print-sheet-title { font-weight: 800; font-size: 13px; margin: 0 0 6px; color: #0b2247; }
+.clx-vw-text pre, .clx-print-text {
+  white-space: pre-wrap; word-break: break-word; font-size: 12.5px; line-height: 1.75;
+  margin: 0; color: #0b2247; font-family: "Segoe UI", "Tahoma", sans-serif;
 }
+.clx-pdfpage-print { break-after: page; display: flex; justify-content: center; align-items: flex-start; }
+.clx-pdfpage-print:last-child { break-after: auto; }
+.clx-pdfpage-print img { display: block; object-fit: contain; }
+.clx-print-docx .docx-wrapper { background: none !important; padding: 0 !important; }
+.clx-print-docx .docx-wrapper > section.docx { box-shadow: none !important; margin: 0 !important; break-after: page; }
+.clx-print-docx .docx-wrapper > section.docx:last-child { break-after: auto; }
 
-.clx-word-pages-host section.clx-docx-page {
-  background: #ffffff;
-  color: #111827;
-  box-shadow: 0 6px 22px rgba(15, 23, 42, 0.18) !important;
-  border: 1px solid #d1d5db;
-  margin-bottom: 0 !important;
-  transition: opacity 0.2s ease, filter 0.2s ease;
+.clx-range-opt { display: flex; align-items: center; gap: 6px; margin: 3px 0; cursor: pointer; font-size: 13px; }
+.clx-range-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px; font-size: 12px; }
+.clx-range-row.hidden { display: none; }
+.clx-range-row input { width: 72px; padding: 5px 7px; }
+.clx-range-total { color: var(--clx-ink-muted); }
+.clx-range-note { font-size: 11.5px; color: var(--clx-ink-muted); line-height: 1.6; margin-top: 4px; }
+.clx-range-note.hidden, #pp-range-radios.hidden { display: none; }
+
+/* Report selection for printing */
+.clx-report-sel { display: inline-flex; align-items: center; padding-top: 3px; cursor: pointer; }
+.clx-report-sel input { width: 16px; height: 16px; cursor: pointer; }
+.clx-report-no {
+  display: inline-block; min-width: 22px; text-align: center; padding: 0 6px; margin-inline-end: 4px;
+  border-radius: 999px; background: var(--clx-surface-alt, #e2e8f0); color: var(--clx-ink-muted); font-size: 12px; font-weight: 800;
 }
-
-.clx-word-pages-host section.clx-docx-page.out-of-range {
-  opacity: 0.32;
-  filter: grayscale(0.7);
-}
-
-.clx-word-hit {
-  background: #fde047 !important;
-  color: #0f172a !important;
-  border-radius: 2px;
-}
-
-/* Microsoft Excel Desktop Chrome */
-.clx-excel-chrome-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 14px;
-  background: #107c41;
-  color: #ffffff;
-  flex-shrink: 0;
-}
-
-.clx-excel-dim-badge {
-  font-size: 11px;
-  font-weight: 700;
-  background: rgba(255, 255, 255, 0.18);
-  padding: 2px 8px;
-  border-radius: 6px;
-}
-
-.clx-excel-grid-chk {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.clx-excel-zoom-sel,
-.clx-pdf-zoom-sel {
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
-  border-radius: 6px;
-  padding: 3px 8px;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.clx-excel-zoom-sel option,
-.clx-pdf-zoom-sel option {
-  color: #0f172a;
-  background: #ffffff;
-}
-
-.clx-excel-formula-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  background: #f3f4f6;
-  border-bottom: 1px solid #d1d5db;
-  direction: ltr;
-  flex-shrink: 0;
-}
-
-.clx-excel-name-box {
-  min-width: 66px;
-  padding: 4px 8px;
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  border-radius: 4px;
-  font-family: var(--clx-mono);
-  font-size: 12px;
-  font-weight: 700;
-  color: #0f172a;
-  text-align: center;
-}
-
-.clx-excel-fx-tag {
-  font-family: Georgia, serif;
-  font-style: italic;
-  font-weight: 700;
-  font-size: 14px;
-  color: #107c41;
-  padding: 0 6px;
-  border-left: 1px solid #cbd5e1;
-  border-right: 1px solid #cbd5e1;
-}
-
-.clx-excel-formula-input {
-  flex: 1;
-  min-width: 0;
-  padding: 4px 10px;
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  border-radius: 4px;
-  font-size: 12.5px;
-  color: #0f172a;
-  outline: none;
-}
-
-.clx-excel-grid-viewport {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  background: #ffffff;
-  outline: none;
-}
-
-.clx-excel-grid-table {
-  border-collapse: separate;
-  border-spacing: 0;
-  table-layout: fixed;
-  width: max-content;
-  background: #ffffff;
-  color: #111827;
-  font-family: "Calibri", "Segoe UI", "Tahoma", sans-serif;
-  font-size: 12.5px;
-}
-
-.clx-xl-corner {
-  position: sticky;
-  top: 0;
-  z-index: 4;
-  width: 46px;
-  min-width: 46px;
-  height: 26px;
-  background: #e5e7eb;
-  border-bottom: 1px solid #cbd5e1;
-  border-inline-end: 1px solid #cbd5e1;
-  color: #9ca3af;
-  font-size: 10px;
-  text-align: center;
-}
-
-.clx-xl-col-hdr {
-  position: sticky;
-  top: 0;
-  z-index: 3;
-  height: 26px;
-  background: #f3f4f6;
-  color: #374151;
-  font-weight: 700;
-  font-size: 11.5px;
-  text-align: center;
-  border-bottom: 1px solid #cbd5e1;
-  border-inline-end: 1px solid #cbd5e1;
-  user-select: none;
-}
-
-.clx-xl-row-hdr {
-  position: sticky;
-  inset-inline-start: 0;
-  z-index: 2;
-  width: 46px;
-  min-width: 46px;
-  background: #f3f4f6;
-  color: #4b5563;
-  font-weight: 600;
-  font-size: 11px;
-  text-align: center;
-  border-bottom: 1px solid #cbd5e1;
-  border-inline-end: 1px solid #cbd5e1;
-  user-select: none;
-}
-
-.clx-xl-col-hdr.is-active,
-.clx-xl-row-hdr.is-active {
-  background: #d3f0e0;
-  color: #0b5a2f;
-  font-weight: 800;
-}
-
-.clx-xl-cell {
-  border-bottom: 1px solid #e2e8f0;
-  border-inline-end: 1px solid #e2e8f0;
-  padding: 3px 7px;
-  vertical-align: middle;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: cell;
-}
-
-.clx-excel-grid-viewport.no-gridlines .clx-xl-cell {
-  border-color: transparent;
-}
-
-.clx-xl-cell.is-numeric {
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
-.clx-xl-cell.is-selected {
-  outline: 2px solid #107c41;
-  outline-offset: -2px;
-  box-shadow: inset 0 0 0 1px rgba(16, 124, 65, 0.15);
-}
-
-.clx-xl-more-bar {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 10px;
-  background: #f8fafc;
-  border-top: 1px solid #cbd5e1;
-  font-size: 12px;
-  color: #334155;
-}
-
-.clx-excel-bottom-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0 10px;
-  background: #f3f4f6;
-  border-top: 1px solid #d1d5db;
-  flex-shrink: 0;
-}
-
-.clx-excel-sheet-tabs {
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
-  overflow-x: auto;
-  max-width: 72%;
-}
-
-.clx-excel-sheet-tab {
-  border: none;
-  border-inline-end: 1px solid #d1d5db;
-  background: #e5e7eb;
-  color: #374151;
-  padding: 7px 14px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.clx-excel-sheet-tab:hover {
-  background: #f9fafb;
-}
-
-.clx-excel-sheet-tab.active {
-  background: #ffffff;
-  color: #107c41;
-  font-weight: 800;
-  border-bottom: 2.5px solid #107c41;
-}
-
-.clx-excel-status {
-  font-size: 11.5px;
-  color: #4b5563;
-  font-weight: 600;
-  padding: 5px 4px;
-}
-
-/* Native PDF Reader Chrome */
-.clx-pdf-chrome-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 14px;
-  background: #323639;
-  color: #f8fafc;
-  flex-shrink: 0;
-}
-
-.clx-pdf-nav-group,
-.clx-pdf-zoom-group,
-.clx-pdf-search-group {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.clx-pdf-jump-inp {
-  width: 46px;
-  padding: 3px 5px;
-  border-radius: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: rgba(0, 0, 0, 0.28);
-  color: #ffffff;
-  text-align: center;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.clx-pdf-total-lbl,
-.clx-pdf-search-cnt {
-  font-size: 12px;
-  color: #cbd5e1;
-  font-weight: 600;
-}
-
-.clx-pdf-stage {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  background: #525659;
-  padding: 18px 16px 28px;
-}
-
-.clx-pick-subrow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 34px 6px 12px;
-  font-size: 12.5px;
-  cursor: pointer;
-  border-bottom: 1px dashed var(--clx-border);
-  background: var(--clx-surface-alt);
-}
-
-.clx-pick-subrow:hover {
-  background: var(--clx-row-hover);
-}
-
-.clx-pick-subbadge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 700;
-  background: var(--clx-cyan-soft);
-  color: var(--clx-cyan-strong);
-  border: 1px solid rgba(14, 165, 233, 0.3);
-}
-
-.clx-pick-subbadge.is-sub {
-  background: rgba(245, 158, 11, 0.14);
-  color: #b45309;
-  border-color: rgba(245, 158, 11, 0.35);
-}
-
-[data-theme="dark"] .clx-pick-subbadge.is-sub {
-  color: #fbbf24;
-}
-
-.clx-report-chk-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-}
-
-.clx-report-entry.is-selected {
-  border-color: var(--clx-cyan);
-  background: var(--clx-cyan-soft);
-  box-shadow: 0 0 0 1px rgba(14, 165, 233, 0.25);
-}
-
