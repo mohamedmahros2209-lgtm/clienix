@@ -110,8 +110,8 @@
     return { w: Math.floor(w - m[1] - m[3] - 1), h: Math.floor(h - m[0] - m[2] - 2) };
   }
 
-  function applyDynamicPrintPageStyle({ paperSize = 'A4', orientation = 'portrait', margin = 'normal' } = {}) {
-    const mCss = margin === 'none'
+  function applyDynamicPrintPageStyle({ paperSize = 'A4', orientation = 'portrait', margin = 'normal', zeroMargin = false } = {}) {
+    const mCss = zeroMargin ? '0' : margin === 'none'
       ? '4mm 4mm 12mm 4mm'
       : (margin === 'narrow' ? '7mm 7mm 13mm 7mm' : '11mm 10mm 14mm 10mm');
     const st = document.getElementById('clx-print-dynamic-style');
@@ -991,12 +991,19 @@
       docId > 0 ? callBackend('get_document_preview', { doc_id: docId }) : Promise.resolve(null),
       callBackend('list_printers', {}),
     ]);
+    // Word / Excel files are opened (and printed) in their original program, not inside CLIENIX.
+    if (docId > 0 && !htmlBuilder && previewRes && previewRes.ok &&
+        ['.doc', '.docx', '.docm', '.rtf', '.xls', '.xlsx', '.xlsm', '.xlsb'].includes(String(previewRes.ext || '').toLowerCase())) {
+      await openDocumentExternal(docId);
+      showToast('تم فتح الملف في برنامجه الأصلي — اطبع منه مباشرة.');
+      return;
+    }
     const printers = (printersRes && printersRes.printers) || [];
     const defPrinter = (printersRes && printersRes.default) || '';
     const stampText = formatPrintStampText();
     const canWebviewPrint = Boolean(
       htmlBuilder ||
-      (previewRes && previewRes.ok && ['image', 'text', 'table', 'pdf', 'docx', 'xlsx'].includes(previewRes.kind))
+      (previewRes && previewRes.ok && ['image', 'text', 'pdf'].includes(previewRes.kind))
     );
 
     openModal(title, `
@@ -1056,7 +1063,7 @@
                 <span id="pp-range-total" class="clx-range-total"></span>
               </div>
             </div>
-            <div id="pp-range-note" class="clx-range-note hidden">تحديد صفحات معينة متاح لملفات PDF فقط، وباقي أنواع الملفات تُطبع كاملة.</div>
+            <div id="pp-range-note" class="clx-range-note hidden">تحديد صفحات معينة متاح لملفات PDF فقط.</div>
           </div>
           ${printers.length ? `
             <div class="clx-field" style="margin-top:4px;">
@@ -1075,7 +1082,7 @@
               ? `<button type="button" class="clx-btn clx-btn-primary" id="pp-print-btn">طباعة الآن</button>
                  <button type="button" class="clx-btn clx-btn-emerald" id="pp-pdf-btn">حفظ كملف PDF</button>`
               : ''}
-            ${docId > 0 && printers.length ? `<button type="button" class="clx-btn clx-btn-primary" id="pp-direct-print-btn">طباعة مباشرة على الطابعة</button>` : ''}
+            ${docId > 0 && printers.length && !canWebviewPrint ? `<button type="button" class="clx-btn clx-btn-primary" id="pp-direct-print-btn">طباعة مباشرة على الطابعة</button>` : ''}
             ${docId > 0 ? `<button type="button" class="clx-btn clx-btn-secondary" id="pp-open-ext-btn">فتح بالبرنامج الخارجي</button>` : ''}
           </div>
         </div>
@@ -1108,7 +1115,7 @@
       } else if (docId > 0) {
         if (!previewRes || !previewRes.ok) {
           innerEl.innerHTML = `<div class="clx-error-banner">${escapeHtml((previewRes && previewRes.error) || 'تعذرت معاينة المستند.')}</div>`;
-        } else if (['image', 'text', 'table', 'pdf', 'docx', 'xlsx'].includes(previewRes.kind)) {
+        } else if (['image', 'text', 'pdf'].includes(previewRes.kind)) {
           hasViewer = true;
           innerEl.innerHTML = `
             <div class="clx-pdf-header">
@@ -1215,39 +1222,64 @@
         return { from, to };
       };
 
+      // PDF pages and images are laid out as exact full-page boxes (paper size, orientation,
+      // margins and scale from the panel). The print engine adds no margins of its own in this
+      // mode, so nothing can spill over and create blank pages.
+      const isPageBasedPrint = () => Boolean(hasViewer && viewerCtl && viewerCtl.pageBased);
+
+      const buildFullPageHtml = (urls) => {
+        const paper = paperSel.value;
+        const orient = orientSel.value;
+        const margin = marginSel.value;
+        const scale = Number(scaleSel.value || 1);
+        const dims = { A4: [210, 297], A5: [148, 210], Letter: [215.9, 279.4] }[paper] || [210, 297];
+        let [pw, ph] = dims;
+        if (orient === 'landscape') [pw, ph] = [ph, pw];
+        const m = margin === 'none' ? [4, 4, 12, 4] : (margin === 'narrow' ? [7, 7, 13, 7] : [11, 10, 14, 10]); // top,right,bottom,left (mm)
+        const boxW = Math.max(20, pw - m[1] - m[3]);
+        const boxH = Math.max(20, ph - m[0] - m[2] - 1.5);
+        const pageH = (ph - 1.5).toFixed(1); // small slack so rounding never creates an extra page
+        return urls.map((u, i) => `<div class="clx-fullpage" style="width:${pw}mm;height:${pageH}mm;padding:${m[0]}mm ${m[1]}mm ${m[2]}mm ${m[3]}mm;${i === urls.length - 1 ? 'break-after:auto;page-break-after:auto;' : ''}"><img src="${u}" style="max-width:${(boxW * scale).toFixed(1)}mm;max-height:${(boxH * scale).toFixed(1)}mm;" alt="" /></div>`).join('');
+      };
+
       const buildPrintableHtml = async () => {
         if (htmlBuilder || !hasViewer) return printableInnerHtml;
         await viewerReady;
         if (!viewerCtl) throw new Error('المستند غير جاهز للطباعة.');
         const { from, to } = readPrintRange();
-        const box = printContentBoxMm(paperSel.value, orientSel.value, marginSel.value);
         const msgEl = document.getElementById('pp-msg');
-        const body = await viewerCtl.getPrintHtml({
-          from,
-          to,
-          contentWmm: box.w,
-          contentHmm: box.h,
-          onProgress: (done, all) => { if (msgEl && all > 3) msgEl.textContent = `جارٍ تجهيز الصفحات ${done}/${all}...`; },
-        });
-        if (msgEl) msgEl.textContent = '';
-        if (viewerCtl.kind === 'text' || viewerCtl.kind === 'image' || viewerCtl.kind === 'fallback') {
-          const nm = (previewRes && previewRes.filename) || 'مستند';
-          return `<div class="clx-pdf-header"><strong>${escapeHtml(nm)}</strong><span dir="ltr" style="font-size:11px;color:#475569;">${escapeHtml(new Date().toISOString().slice(0, 10))}</span></div>${body}`;
+        if (viewerCtl.pageBased) {
+          const box = printContentBoxMm(paperSel.value, orientSel.value, marginSel.value);
+          const scale = Number(scaleSel.value || 1);
+          const targetPxW = Math.round(Math.min(2400, Math.max(1000, (box.w * scale / 25.4) * 200)));
+          const urls = await viewerCtl.getPrintImages({
+            from,
+            to,
+            targetPxW,
+            onProgress: (done, all) => { if (msgEl && all > 3) msgEl.textContent = `جارٍ تجهيز الصفحات ${done}/${all}...`; },
+          });
+          if (msgEl) msgEl.textContent = '';
+          return buildFullPageHtml(urls);
         }
-        return body;
+        const body = await viewerCtl.getPrintHtml({ from, to });
+        const nm = (previewRes && previewRes.filename) || 'مستند';
+        return `<div class="clx-pdf-header"><strong>${escapeHtml(nm)}</strong><span dir="ltr" style="font-size:11px;color:#475569;">${escapeHtml(new Date().toISOString().slice(0, 10))}</span></div>${body}`;
       };
 
       const prepareExportSheet = async () => {
         const scale = Number(scaleSel.value || 1);
+        const fullPage = isPageBasedPrint();
         const innerHtml = await buildPrintableHtml();
         applyDynamicPrintPageStyle({
           paperSize: paperSel.value,
           orientation: orientSel.value,
           margin: marginSel.value,
+          zeroMargin: fullPage,
         });
         const exportSheet = document.getElementById('clx-pdf-export-sheet');
+        exportSheet.classList.toggle('clx-fullpage-mode', fullPage);
         exportSheet.innerHTML = `
-          <div style="${scale !== 1 ? `zoom:${scale};` : ''}">${innerHtml}</div>
+          <div style="${(!fullPage && scale !== 1) ? `zoom:${scale};` : ''}">${innerHtml}</div>
           ${buildPrintFooterStampHtml()}`;
         return exportSheet;
       };
@@ -1272,6 +1304,7 @@
               duplex: duplexSel.value,
               orientation: orientSel.value,
               paper_size: paperSel.value.toLowerCase(),
+              zero_margin: isPageBasedPrint(),
             });
             printBtn.disabled = false;
             if (res && res.ok) {
@@ -1305,7 +1338,13 @@
             return;
           }
           if (window.chrome && window.chrome.webview) {
-            const res = await callBackend('export_clients_pdf', {});
+            const baseName = String((previewRes && previewRes.filename) || '').replace(/\.[^.]+$/, '');
+            const res = await callBackend('export_clients_pdf', {
+              paper_size: paperSel.value.toLowerCase(),
+              orientation: orientSel.value,
+              zero_margin: isPageBasedPrint(),
+              filename: baseName ? `${baseName}.pdf` : '',
+            });
             exportSheet.innerHTML = '';
             if (!res.cancelled) {
               if (res.ok) closeModal();

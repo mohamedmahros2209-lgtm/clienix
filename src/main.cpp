@@ -544,7 +544,8 @@ bool configure_wv2_print_settings(AppState& state,
                                   const std::string& orientation,
                                   const std::string& paper_size,
                                   const std::string& footer_stamp_utf8,
-                                  ComPtr<ICoreWebView2PrintSettings>& out_settings) {
+                                  ComPtr<ICoreWebView2PrintSettings>& out_settings,
+                                  bool zero_margin = false) {
   out_settings.Reset();
   ComPtr<ICoreWebView2Environment6> env6;
   if (!state.webview_env || FAILED(state.webview_env.As(&env6)) || !env6) return false;
@@ -556,9 +557,20 @@ bool configure_wv2_print_settings(AppState& state,
     out_settings->put_Orientation(COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT);
   }
 
+  if (zero_margin) {
+    // The page layout (margins) is built inside the HTML itself, so the engine adds none.
+    out_settings->put_MarginTop(0.0);
+    out_settings->put_MarginBottom(0.0);
+    out_settings->put_MarginLeft(0.0);
+    out_settings->put_MarginRight(0.0);
+  }
+
   if (paper_size == "letter") {
     out_settings->put_PageWidth(8.5);
     out_settings->put_PageHeight(11.0);
+  } else if (paper_size == "a5") {
+    out_settings->put_PageWidth(5.8268);
+    out_settings->put_PageHeight(8.2677);
   } else {
     out_settings->put_PageWidth(8.2677);
     out_settings->put_PageHeight(11.6929);
@@ -920,9 +932,11 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
     else if (ext == ".webp") { kind = "image"; mime = "image/webp"; }
     else if (ext == ".svg") { kind = "image"; mime = "image/svg+xml"; }
     else if (ext == ".pdf") { kind = "pdf"; mime = "application/pdf"; }
-    else if (ext == ".xlsx") { kind = "xlsx"; mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"; }
-    else if (ext == ".xls") { kind = "xlsx"; mime = "application/vnd.ms-excel"; }
-    else if (ext == ".docx") { kind = "docx"; mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"; }
+    else if (ext == ".xlsx" || ext == ".xls" || ext == ".xlsm" || ext == ".xlsb" ||
+             ext == ".docx" || ext == ".doc" || ext == ".docm" || ext == ".rtf") {
+      // Office files open and print in their original program (not rendered inside CLIENIX).
+      kind = "external";
+    }
     else if (ext == ".txt" || ext == ".csv" || ext == ".log" || ext == ".json" || ext == ".xml") {
       kind = "text";
       mime = "text/plain;charset=utf-8";
@@ -946,55 +960,6 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
       buf.resize(rd);
       return true;
     };
-
-    if (ext == ".docx") {
-      if (sz > 15ULL * 1024ULL * 1024ULL) {
-        out["kind"] = "external";
-        out["note"] = "ملف Word كبير جدًا للمعاينة المباشرة.";
-        return out;
-      }
-      std::vector<uint8_t> bytes;
-      if (!read_file_bytes(bytes)) {
-        return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة ملف Word."}});
-      }
-      // Raw bytes are rendered in the UI (docx-preview) with the original layout;
-      // the extracted plain text stays as a fallback if rendering fails.
-      out["data_b64"] = encode_base64_bytes(bytes);
-      std::string txt, docx_err;
-      if (xlsx_compat::parse_docx_preview_text(bytes, txt, docx_err)) {
-        out["text"] = txt;
-      }
-      return out;
-    }
-
-    if (ext == ".xlsx" || ext == ".xls") {
-      if (sz > 15ULL * 1024ULL * 1024ULL) {
-        out["kind"] = "external";
-        out["note"] = "ملف Excel كبير جدًا للمعاينة المباشرة.";
-        return out;
-      }
-      std::vector<uint8_t> bytes;
-      if (!read_file_bytes(bytes)) {
-        return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة ملف Excel."}});
-      }
-      // Raw bytes are rendered in the UI (SheetJS); the simple row dump below is the fallback.
-      out["data_b64"] = encode_base64_bytes(bytes);
-      std::vector<std::vector<std::string>> rows;
-      std::string xerr;
-      if (ext == ".xls" || !xlsx_compat::parse_xlsx_bytes(bytes, rows, xerr)) {
-        return out;
-      }
-      JsonValue arr = JsonValue::array();
-      const size_t cap = std::min<size_t>(rows.size(), 500);
-      for (size_t ri = 0; ri < cap; ++ri) {
-        JsonValue rarr = JsonValue::array();
-        for (const auto& cell : rows[ri]) rarr.as_array_mut().push_back(JsonValue(cell));
-        arr.as_array_mut().push_back(std::move(rarr));
-      }
-      out["rows"] = arr;
-      out["total_rows"] = static_cast<int64_t>(rows.size());
-      return out;
-    }
 
     if (kind == "text") {
       if (sz > 1024ULL * 1024ULL) {
@@ -1764,10 +1729,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                       std::string duplex = p.get("duplex").as_string("simplex");
                       std::string orientation = p.get("orientation").as_string("portrait");
                       std::string paper_size = p.get("paper_size").as_string("a4");
+                      bool zero_margin = p.get("zero_margin").as_bool(false);
                       ComPtr<ICoreWebView2_16> wv16;
                       ComPtr<ICoreWebView2PrintSettings> psettings;
                       if (FAILED(state.webview.As(&wv16)) || !wv16 ||
-                          !configure_wv2_print_settings(state, printer, duplex, orientation, paper_size, "", psettings)) {
+                          !configure_wv2_print_settings(state, printer, duplex, orientation, paper_size, "", psettings, zero_margin)) {
                         clienix::JsonValue reply = clienix::JsonValue::object();
                         reply["id"] = id;
                         reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"fallback_window_print", true}});
@@ -1803,7 +1769,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     }
 
                     if (method == "export_clients_pdf") {
-                      std::string dest = win32_pick_save_file(state.hwnd, L"PDF Document (*.pdf)\0*.pdf\0", L"CLIENIX_Clients.pdf", L"pdf");
+                      std::string suggested_name = p.get("filename").as_string("");
+                      if (suggested_name.empty()) suggested_name = "CLIENIX_Clients.pdf";
+                      std::wstring wsuggest = utf8_to_wide(suggested_name);
+                      std::string dest = win32_pick_save_file(state.hwnd, L"PDF Document (*.pdf)\0*.pdf\0", wsuggest.c_str(), L"pdf");
                       if (dest.empty()) {
                         clienix::JsonValue reply = clienix::JsonValue::object();
                         reply["id"] = id;
@@ -1820,8 +1789,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                         return S_OK;
                       }
                       std::wstring wdest = utf8_to_wide(dest);
+                      // Same paper size / orientation / margins as chosen in the print panel.
+                      ComPtr<ICoreWebView2PrintSettings> pdf_settings;
+                      if (p.contains("paper_size") || p.contains("orientation")) {
+                        if (!configure_wv2_print_settings(state, "", "simplex", p.get("orientation").as_string("portrait"),
+                                                          p.get("paper_size").as_string("a4"), "", pdf_settings,
+                                                          p.get("zero_margin").as_bool(false))) {
+                          pdf_settings.Reset();
+                        }
+                      }
                       HRESULT phr = wv7->PrintToPdf(
-                        wdest.c_str(), nullptr,
+                        wdest.c_str(), pdf_settings.Get(),
                         Callback<ICoreWebView2PrintToPdfCompletedHandler>(
                           [&state, id](HRESULT hr, BOOL isOk) -> HRESULT {
                             clienix::JsonValue reply = clienix::JsonValue::object();
