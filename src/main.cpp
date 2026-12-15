@@ -488,6 +488,9 @@ void apply_print_opts_to_devmode(DEVMODEW* dm,
   if (paper_size == "letter") {
     dm->dmFields |= DM_PAPERSIZE;
     dm->dmPaperSize = DMPAPER_LETTER;
+  } else if (paper_size == "a5") {
+    dm->dmFields |= DM_PAPERSIZE;
+    dm->dmPaperSize = DMPAPER_A5;
   } else if (paper_size == "a4") {
     dm->dmFields |= DM_PAPERSIZE;
     dm->dmPaperSize = DMPAPER_A4;
@@ -545,7 +548,9 @@ bool configure_wv2_print_settings(AppState& state,
                                   const std::string& paper_size,
                                   const std::string& footer_stamp_utf8,
                                   ComPtr<ICoreWebView2PrintSettings>& out_settings,
-                                  bool zero_margin = false) {
+                                  bool zero_margin = false,
+                                  const std::string& margin_mode = "normal",
+                                  double scale_factor = 1.0) {
   out_settings.Reset();
   ComPtr<ICoreWebView2Environment6> env6;
   if (!state.webview_env || FAILED(state.webview_env.As(&env6)) || !env6) return false;
@@ -557,12 +562,33 @@ bool configure_wv2_print_settings(AppState& state,
     out_settings->put_Orientation(COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT);
   }
 
+  out_settings->put_ShouldPrintBackgrounds(TRUE);
+
   if (zero_margin) {
     // The page layout (margins) is built inside the HTML itself, so the engine adds none.
     out_settings->put_MarginTop(0.0);
     out_settings->put_MarginBottom(0.0);
     out_settings->put_MarginLeft(0.0);
     out_settings->put_MarginRight(0.0);
+  } else if (margin_mode == "none") {
+    out_settings->put_MarginTop(0.15);
+    out_settings->put_MarginBottom(0.45);
+    out_settings->put_MarginLeft(0.15);
+    out_settings->put_MarginRight(0.15);
+  } else if (margin_mode == "narrow") {
+    out_settings->put_MarginTop(0.25);
+    out_settings->put_MarginBottom(0.48);
+    out_settings->put_MarginLeft(0.25);
+    out_settings->put_MarginRight(0.25);
+  } else {
+    out_settings->put_MarginTop(0.42);
+    out_settings->put_MarginBottom(0.54);
+    out_settings->put_MarginLeft(0.38);
+    out_settings->put_MarginRight(0.38);
+  }
+
+  if (!zero_margin && scale_factor >= 0.4 && scale_factor <= 2.0) {
+    out_settings->put_ScaleFactor(scale_factor);
   }
 
   if (paper_size == "letter") {
@@ -911,6 +937,9 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
   if (method == "list_printers") return list_printers_json();
   if (method == "get_document_preview") {
     int64_t doc_id = p.get("doc_id").as_int(0);
+    if (!state.db.can_actor_access_doc(doc_id, actor)) {
+      return JsonValue(JsonObject{{"ok", false}, {"error", "ليست لديك صلاحية الاطلاع على هذا المستند."}});
+    }
     std::string abs = state.db.resolve_doc_abs_path(doc_id);
     if (abs.empty()) {
       return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر تحديد مسار المستند."}});
@@ -1458,6 +1487,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                   settings->put_AreDefaultContextMenusEnabled(FALSE);
                   settings->put_AreDevToolsEnabled(FALSE);
                   settings->put_IsStatusBarEnabled(FALSE);
+                  ComPtr<ICoreWebView2Settings4> settings4;
+                  if (SUCCEEDED(settings.As(&settings4)) && settings4) {
+                    settings4->put_IsPasswordAutosaveEnabled(FALSE);
+                    settings4->put_IsGeneralAutofillEnabled(FALSE);
+                  }
                 }
 
                 ComPtr<ICoreWebView2_3> webview3;
@@ -1638,11 +1672,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
                     if (method == "open_document" || method == "print_document" || method == "reveal_document") {
                       int64_t doc_id = p.get("doc_id").as_int();
+                      std::string actor = state.get_active_user();
+                      if (!state.db.can_actor_access_doc(doc_id, actor)) {
+                        clienix::JsonValue reply = clienix::JsonValue::object();
+                        reply["id"] = id;
+                        reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"error", "ليست لديك صلاحية الوصول إلى هذا المستند."}});
+                        state.post_json_ui(reply);
+                        return S_OK;
+                      }
                       std::string printer = p.get("printer").as_string();
                       std::string duplex = p.get("duplex").as_string("simplex");
                       std::string orientation = p.get("orientation").as_string("portrait");
                       std::string paper_size = p.get("paper_size").as_string("a4");
-                      std::string stamp_text = build_mandatory_print_stamp_utf8(state.get_active_user());
+                      std::string stamp_text = build_mandatory_print_stamp_utf8(actor);
                       state.enqueue_bg([&state, id, method, doc_id, printer, duplex, orientation, paper_size, stamp_text]() {
                         std::string abs = state.db.resolve_doc_abs_path(doc_id);
                         if (state.shutting_down.load() || !state.hwnd) return;
@@ -1703,7 +1745,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                               if (dm->dmDuplex == DMDUP_VERTICAL) out_dup = "duplex_long";
                               else if (dm->dmDuplex == DMDUP_HORIZONTAL) out_dup = "duplex_short";
                               std::string out_ori = (dm->dmOrientation == DMORIENT_LANDSCAPE) ? "landscape" : "portrait";
-                              std::string out_pap = (dm->dmPaperSize == DMPAPER_LETTER) ? "letter" : "a4";
+                              std::string out_pap = "a4";
+                              if (dm->dmPaperSize == DMPAPER_LETTER) out_pap = "letter";
+                              else if (dm->dmPaperSize == DMPAPER_A5) out_pap = "a5";
                               res["ok"] = true;
                               res["accepted"] = true;
                               res["printer"] = printer;
@@ -1729,11 +1773,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                       std::string duplex = p.get("duplex").as_string("simplex");
                       std::string orientation = p.get("orientation").as_string("portrait");
                       std::string paper_size = p.get("paper_size").as_string("a4");
+                      std::string margin_mode = p.get("margin").as_string("normal");
+                      double scale_factor = p.get("scale").as_double(1.0);
                       bool zero_margin = p.get("zero_margin").as_bool(false);
                       ComPtr<ICoreWebView2_16> wv16;
                       ComPtr<ICoreWebView2PrintSettings> psettings;
                       if (FAILED(state.webview.As(&wv16)) || !wv16 ||
-                          !configure_wv2_print_settings(state, printer, duplex, orientation, paper_size, "", psettings, zero_margin)) {
+                          !configure_wv2_print_settings(state, printer, duplex, orientation, paper_size, "", psettings, zero_margin, margin_mode, scale_factor)) {
                         clienix::JsonValue reply = clienix::JsonValue::object();
                         reply["id"] = id;
                         reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"fallback_window_print", true}});
@@ -1751,6 +1797,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                             } else {
                               reply["result"] = clienix::JsonValue(clienix::JsonObject{
                                 {"ok", false},
+                                {"fallback_window_print", status != COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE},
                                 {"error", status == COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE
                                   ? "الطابعة المحددة غير متاحة حاليًا."
                                   : "تعذرت الطباعة المباشرة على الطابعة المحددة."}
@@ -1765,6 +1812,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                         reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"fallback_window_print", true}});
                         state.post_json_ui(reply);
                       }
+                      return S_OK;
+                    }
+
+                    if (method == "open_system_print_ui") {
+                      ComPtr<ICoreWebView2_16> wv16;
+                      bool shown = false;
+                      if (SUCCEEDED(state.webview.As(&wv16)) && wv16) {
+                        shown = SUCCEEDED(wv16->ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM));
+                      }
+                      clienix::JsonValue reply = clienix::JsonValue::object();
+                      reply["id"] = id;
+                      reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", shown}, {"fallback_window_print", !shown}});
+                      state.post_json_ui(reply);
                       return S_OK;
                     }
 
@@ -1789,12 +1849,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                         return S_OK;
                       }
                       std::wstring wdest = utf8_to_wide(dest);
-                      // Same paper size / orientation / margins as chosen in the print panel.
+                      // Same paper size / orientation / margins / scale as chosen in the print panel.
                       ComPtr<ICoreWebView2PrintSettings> pdf_settings;
-                      if (p.contains("paper_size") || p.contains("orientation")) {
+                      if (p.contains("paper_size") || p.contains("orientation") || p.contains("margin") || p.contains("scale")) {
                         if (!configure_wv2_print_settings(state, "", "simplex", p.get("orientation").as_string("portrait"),
                                                           p.get("paper_size").as_string("a4"), "", pdf_settings,
-                                                          p.get("zero_margin").as_bool(false))) {
+                                                          p.get("zero_margin").as_bool(false),
+                                                          p.get("margin").as_string("normal"),
+                                                          p.get("scale").as_double(1.0))) {
                           pdf_settings.Reset();
                         }
                       }

@@ -119,6 +119,7 @@ public:
   JsonValue delete_document(int64_t doc_id, const std::string& actor_username);
   JsonValue search_documents(const std::string& query, const std::string& actor_username);
   std::string resolve_doc_abs_path(int64_t doc_id);
+  bool can_actor_access_doc(int64_t doc_id, const std::string& actor_username);
 
   int purge_expired_trash();
   JsonValue list_trash(const std::string& actor_username);
@@ -166,6 +167,10 @@ private:
   // File-level (main/sub file) restrictions for users limited to selected clients.
   std::set<int64_t> denied_file_ids(const std::string& actor_username);
   std::set<int64_t> denied_folder_ids(const std::string& actor_username);
+  bool is_client_file_restricted(int64_t client_id, const std::string& actor_username);
+  bool can_actor_access_client(int64_t client_id, const std::string& actor_username);
+  bool can_actor_access_file(int64_t client_id, int64_t file_id, const std::string& actor_username);
+  bool can_actor_access_folder(int64_t client_id, int64_t folder_id, const std::string& actor_username);
   struct Impl;
   std::unique_ptr<Impl> impl_;
   mutable std::recursive_mutex mu_;
