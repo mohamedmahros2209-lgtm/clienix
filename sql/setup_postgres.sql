@@ -1,6 +1,6 @@
 -- ============================================================================
 -- CLIENIX v1.0.3 (C++ Edition) - PostgreSQL 17 / 18 Full Schema Script
--- يبني قاعدة البيانات الكاملة المتوافقة 100% مع برنامج CLIENIX (16 جدولًا + الفهارس)
+-- يبني قاعدة البيانات الكاملة المتوافقة 100% مع برنامج CLIENIX (15 جدولًا + الفهارس)
 -- غيّر كلمة المرور 'CLIENIX_StrongPass_2026' إلى كلمة مرور قوية من اختيارك قبل التنفيذ
 --
 -- طريقة التشغيل الموصى بها (عبر psql بأمر واحد):
@@ -165,12 +165,12 @@ CREATE TABLE IF NOT EXISTS user_clients (
     PRIMARY KEY (user_id, client_id)
 );
 
--- 9ب. جدول ربط المستخدمين المقيدين بملفات محددة فقط داخل العميل
+-- 9-b. صلاحيات المستخدم على مستوى الملف (رئيسي/فرعي) داخل العميل الواحد
+-- لو المستخدم ليس له أي صف هنا لعميل ما، يرى كل ملفات هذا العميل.
 CREATE TABLE IF NOT EXISTS user_client_files (
     user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    client_id INTEGER NOT NULL REFERENCES clients (id) ON DELETE CASCADE,
     file_id INTEGER NOT NULL REFERENCES client_files (id) ON DELETE CASCADE,
-    PRIMARY KEY (user_id, client_id, file_id)
+    PRIMARY KEY (user_id, file_id)
 );
 
 -- 10. جدول تعريف الحقول المخصصة للعملاء
@@ -258,7 +258,6 @@ CREATE INDEX IF NOT EXISTS idx_documents_client_active ON documents (client_id, 
 CREATE INDEX IF NOT EXISTS idx_documents_year ON documents (doc_year);
 CREATE INDEX IF NOT EXISTS idx_folders_client_parent ON folders (client_id, parent_id);
 CREATE INDEX IF NOT EXISTS idx_client_files_cid ON client_files (client_id);
-CREATE INDEX IF NOT EXISTS idx_user_client_files_uc ON user_client_files (user_id, client_id);
 CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders (client_id, done, due_date);
 CREATE INDEX IF NOT EXISTS idx_audit_username ON audit_log (username);
 CREATE INDEX IF NOT EXISTS idx_client_reports_cid ON client_reports (client_id, category);
