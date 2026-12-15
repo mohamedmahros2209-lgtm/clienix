@@ -12,6 +12,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -954,82 +955,6 @@ bool DbEngine::has_user_permission(const std::string& actor_username, const std:
   return true;
 }
 
-bool DbEngine::can_user_access_client(const std::string& actor_username, int64_t client_id) {
-  std::string clean = trim_str(actor_username);
-  if (clean.empty()) return true;
-  if (client_id <= 0) return false;
-  auto urows = query_rows("SELECT id, role, client_scope, is_active FROM users WHERE username = ?",
-                          {DbParam::from_text(clean)});
-  if (urows.empty() || urows[0]["is_active"].as_int(1) == 0) return false;
-  if (urows[0]["role"].as_string() == "admin" || urows[0]["client_scope"].as_string() != "selected") return true;
-  int64_t uid = urows[0]["id"].as_int(0);
-  auto match = query_rows("SELECT 1 AS ok FROM user_clients WHERE user_id = ? AND client_id = ? LIMIT 1",
-                          {DbParam::from_int(uid), DbParam::from_int(client_id)});
-  return !match.empty();
-}
-
-std::vector<int64_t> DbEngine::get_allowed_file_ids_for_client(const std::string& actor_username,
-                                                               int64_t client_id,
-                                                               bool& is_file_restricted_out) {
-  is_file_restricted_out = false;
-  std::string clean = trim_str(actor_username);
-  if (clean.empty() || client_id <= 0) return {};
-  auto urows = query_rows("SELECT id, role, client_scope, is_active FROM users WHERE username = ?",
-                          {DbParam::from_text(clean)});
-  if (urows.empty() || urows[0]["is_active"].as_int(1) == 0) {
-    is_file_restricted_out = true;
-    return {};
-  }
-  if (urows[0]["role"].as_string() == "admin" || urows[0]["client_scope"].as_string() != "selected") {
-    return {};
-  }
-  int64_t uid = urows[0]["id"].as_int(0);
-  auto rows = query_rows("SELECT file_id FROM user_client_files WHERE user_id = ? AND client_id = ?",
-                         {DbParam::from_int(uid), DbParam::from_int(client_id)});
-  if (rows.empty()) return {};
-  is_file_restricted_out = true;
-  std::vector<int64_t> ids;
-  ids.reserve(rows.size());
-  for (const auto& r : rows) ids.push_back(r.at("file_id").as_int(0));
-  return ids;
-}
-
-bool DbEngine::can_user_access_file(const std::string& actor_username, int64_t client_id, int64_t file_id) {
-  if (trim_str(actor_username).empty()) return true;
-  if (!can_user_access_client(actor_username, client_id)) return false;
-  bool file_restricted = false;
-  auto allowed = get_allowed_file_ids_for_client(actor_username, client_id, file_restricted);
-  if (!file_restricted) return true;
-  if (file_id > 0) {
-    return std::find(allowed.begin(), allowed.end(), file_id) != allowed.end();
-  }
-  auto prim = query_rows("SELECT id FROM client_files WHERE client_id = ? AND is_primary = 1 ORDER BY id ASC LIMIT 1",
-                         {DbParam::from_int(client_id)});
-  if (prim.empty()) return false;
-  int64_t prim_id = prim[0]["id"].as_int(0);
-  return std::find(allowed.begin(), allowed.end(), prim_id) != allowed.end();
-}
-
-bool DbEngine::can_user_access_folder(const std::string& actor_username, int64_t folder_id) {
-  if (trim_str(actor_username).empty()) return true;
-  if (folder_id <= 0) return false;
-  auto rows = query_rows("SELECT client_id, COALESCE(file_id, 0) AS file_id FROM folders WHERE id = ?",
-                         {DbParam::from_int(folder_id)});
-  if (rows.empty()) return false;
-  return can_user_access_file(actor_username, rows[0]["client_id"].as_int(0), rows[0]["file_id"].as_int(0));
-}
-
-bool DbEngine::can_user_access_document(const std::string& actor_username, int64_t doc_id) {
-  if (trim_str(actor_username).empty()) return true;
-  if (doc_id <= 0) return false;
-  auto rows = query_rows(
-    "SELECT d.client_id, COALESCE(fl.file_id, 0) AS file_id "
-    "FROM documents d LEFT JOIN folders fl ON fl.id = d.folder_id WHERE d.id = ?",
-    {DbParam::from_int(doc_id)});
-  if (rows.empty()) return false;
-  return can_user_access_file(actor_username, rows[0]["client_id"].as_int(0), rows[0]["file_id"].as_int(0));
-}
-
 JsonValue DbEngine::get_runtime_info() const {
   std::lock_guard<std::recursive_mutex> lk(mu_);
   JsonValue ab = JsonValue::object();
@@ -1197,8 +1122,7 @@ bool DbEngine::migrate_sqlite_to_postgres(const std::string& sqlite_path,
 
   const std::vector<std::string> tables = {
     "users", "clients", "client_files", "folders", "documents",
-    "document_text_index", "client_portals", "client_reports", "reminders",
-    "user_clients", "user_client_files",
+    "document_text_index", "client_portals", "client_reports", "reminders", "user_clients", "user_client_files",
     "custom_client_fields", "client_custom_values", "audit_log", "user_presence"
   };
 
@@ -1235,11 +1159,8 @@ bool DbEngine::migrate_sqlite_to_postgres(const std::string& sqlite_path,
     }
     sqlite3_finalize(stmt);
 
-    // Sync PostgreSQL serial sequence safely for tables with SERIAL id column
-    if (tbl != "document_text_index" && tbl != "user_clients" && tbl != "user_client_files" &&
-        tbl != "client_custom_values" && tbl != "user_presence") {
-      exec_sql("SELECT setval(pg_get_serial_sequence('" + tbl + "', 'id'), COALESCE((SELECT MAX(id) FROM " + tbl + "), 1), true)");
-    }
+    // Sync PostgreSQL serial sequence safely
+    exec_sql("SELECT setval(pg_get_serial_sequence('" + tbl + "', 'id'), COALESCE((SELECT MAX(id) FROM " + tbl + "), 1), true)");
   }
 
   sqlite3_close(src);
@@ -1465,6 +1386,77 @@ void mask_client_row(DbRow& r, const UserViewPerms& vp) {
 }
 } // namespace
 
+// ---- File-level restrictions -------------------------------------------------
+// A restricted user (client_scope = selected) may be limited to specific files
+// (main / sub) of a client. If the user has no rows in user_client_files for a
+// client, every file of that client stays visible (backward compatible).
+std::set<int64_t> DbEngine::denied_file_ids(const std::string& actor_username) {
+  std::set<int64_t> denied;
+  if (actor_username.empty()) return denied;
+  auto urows = query_rows("SELECT id, role, client_scope FROM users WHERE username = ?", {DbParam::from_text(actor_username)});
+  if (urows.empty()) return denied;
+  if (urows[0]["role"].as_string() == "admin" || urows[0]["client_scope"].as_string() != "selected") return denied;
+  int64_t uid = urows[0]["id"].as_int(0);
+
+  auto allowed_rows = query_rows(
+    "SELECT ucf.file_id AS file_id, cf.client_id AS client_id FROM user_client_files ucf "
+    "JOIN client_files cf ON cf.id = ucf.file_id WHERE ucf.user_id = ?",
+    {DbParam::from_int(uid)});
+  if (allowed_rows.empty()) return denied;
+
+  std::set<int64_t> allowed_files;
+  std::set<int64_t> limited_clients;
+  for (const auto& r : allowed_rows) {
+    allowed_files.insert(r.at("file_id").as_int(0));
+    limited_clients.insert(r.at("client_id").as_int(0));
+  }
+  auto all_files = query_rows("SELECT id, client_id FROM client_files");
+  for (const auto& f : all_files) {
+    int64_t fid = f.at("id").as_int(0);
+    if (limited_clients.count(f.at("client_id").as_int(0)) && !allowed_files.count(fid)) denied.insert(fid);
+  }
+  return denied;
+}
+
+std::set<int64_t> DbEngine::denied_folder_ids(const std::string& actor_username) {
+  std::set<int64_t> out;
+  std::set<int64_t> denied_files = denied_file_ids(actor_username);
+  if (denied_files.empty()) return out;
+
+  std::unordered_map<int64_t, int64_t> primary_by_client;
+  for (const auto& r : query_rows("SELECT id, client_id FROM client_files WHERE is_primary = 1")) {
+    primary_by_client[r.at("client_id").as_int(0)] = r.at("id").as_int(0);
+  }
+
+  struct FolderInfo { int64_t id; int64_t parent; };
+  std::vector<FolderInfo> pending;
+  for (const auto& r : query_rows("SELECT id, client_id, parent_id, file_id FROM folders")) {
+    int64_t id = r.at("id").as_int(0);
+    int64_t file_id = r.at("file_id").as_int(0);
+    if (file_id <= 0) {
+      auto it = primary_by_client.find(r.at("client_id").as_int(0));
+      if (it != primary_by_client.end()) file_id = it->second;
+    }
+    if (denied_files.count(file_id)) out.insert(id);
+    else pending.push_back({id, r.at("parent_id").as_int(0)});
+  }
+  // Children of a hidden folder stay hidden too.
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (const auto& p : pending) {
+      if (p.parent > 0 && out.count(p.parent) && !out.count(p.id)) { out.insert(p.id); changed = true; }
+    }
+  }
+  return out;
+}
+
+static std::string int_list_sql(const std::set<int64_t>& ids) {
+  std::string s;
+  for (int64_t v : ids) { if (!s.empty()) s += ","; s += std::to_string(v); }
+  return s;
+}
+
 JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_username) {
   auto urows = query_rows(
     "SELECT id, role, client_scope, "
@@ -1491,7 +1483,12 @@ JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_us
   if (restricted) params.push_back(DbParam::from_int(uid));
 
   auto rows = query_rows(sql, params);
-  auto doc_cnt_rows = query_rows("SELECT client_id, COUNT(*) AS cnt FROM documents WHERE COALESCE(is_deleted, 0) = 0 GROUP BY client_id");
+  const std::set<int64_t> denied_files = denied_file_ids(actor_username);
+  const std::set<int64_t> denied_folders = denied_folder_ids(actor_username);
+  std::string doc_cnt_sql = "SELECT client_id, COUNT(*) AS cnt FROM documents WHERE COALESCE(is_deleted, 0) = 0 ";
+  if (!denied_folders.empty()) doc_cnt_sql += "AND (folder_id IS NULL OR folder_id NOT IN (" + int_list_sql(denied_folders) + ")) ";
+  doc_cnt_sql += "GROUP BY client_id";
+  auto doc_cnt_rows = query_rows(doc_cnt_sql);
   auto rem_cnt_rows = query_rows("SELECT client_id, COUNT(*) AS cnt FROM reminders WHERE done = 0 GROUP BY client_id");
   auto custom_vals = query_rows("SELECT client_id, field_key, field_value FROM client_custom_values");
   auto all_files = query_rows("SELECT id, client_id, file_number, file_sub, label, is_hidden, is_primary FROM client_files ORDER BY is_primary DESC, sort_order ASC, id ASC");
@@ -1520,18 +1517,11 @@ JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_us
   std::unordered_map<int64_t, JsonValue> files_by_client;
   files_by_client.reserve(rows.size());
   for (const auto& f : all_files) {
+    if (denied_files.count(f.at("id").as_int(0))) continue;
     int64_t cid = f.at("client_id").as_int(0);
     auto it = files_by_client.find(cid);
     if (it == files_by_client.end()) it = files_by_client.emplace(cid, JsonValue::array()).first;
     it->second.as_array_mut().push_back(JsonValue(f));
-  }
-
-  std::unordered_map<int64_t, std::unordered_set<int64_t>> allowed_files_by_client;
-  if (restricted) {
-    auto ucf_rows = query_rows("SELECT client_id, file_id FROM user_client_files WHERE user_id = ?", {DbParam::from_int(uid)});
-    for (const auto& ucf : ucf_rows) {
-      allowed_files_by_client[ucf.at("client_id").as_int(0)].insert(ucf.at("file_id").as_int(0));
-    }
   }
 
   JsonValue list = JsonValue::array();
@@ -1544,45 +1534,7 @@ JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_us
     auto cf_it = cf_by_client.find(cid);
     r["custom_fields"] = (cf_it != cf_by_client.end()) ? std::move(cf_it->second) : JsonValue::object();
     auto fl_it = files_by_client.find(cid);
-    JsonValue client_files = (fl_it != files_by_client.end()) ? std::move(fl_it->second) : JsonValue::array();
-
-    bool has_restricted_files = false;
-    if (restricted) {
-      auto af_it = allowed_files_by_client.find(cid);
-      if (af_it != allowed_files_by_client.end() && !af_it->second.empty()) {
-        const auto& fset = af_it->second;
-        const size_t total_f = client_files.as_array().size();
-        JsonValue filtered_files = JsonValue::array();
-        bool primary_allowed = false;
-        for (const auto& fv : client_files.as_array()) {
-          int64_t fid = fv.get("id").as_int(0);
-          if (fset.count(fid)) {
-            if (fv.get("is_primary").as_int(0) != 0) primary_allowed = true;
-            filtered_files.as_array_mut().push_back(fv);
-          }
-        }
-        has_restricted_files = (filtered_files.as_array().size() < total_f);
-        client_files = std::move(filtered_files);
-
-        int64_t allowed_docs = 0;
-        auto drows = query_rows(
-          "SELECT COALESCE(fl.file_id, 0) AS file_id, COUNT(*) AS cnt "
-          "FROM documents d LEFT JOIN folders fl ON fl.id = d.folder_id "
-          "WHERE d.client_id = ? AND COALESCE(d.is_deleted, 0) = 0 "
-          "GROUP BY COALESCE(fl.file_id, 0)",
-          {DbParam::from_int(cid)});
-        for (const auto& dr : drows) {
-          int64_t dfid = dr.at("file_id").as_int(0);
-          if ((dfid > 0 && fset.count(dfid)) || (dfid == 0 && primary_allowed)) {
-            allowed_docs += dr.at("cnt").as_int(0);
-          }
-        }
-        r["docs_count"] = allowed_docs;
-      }
-    }
-
-    r["has_restricted_files"] = has_restricted_files;
-    r["files"] = std::move(client_files);
+    r["files"] = (fl_it != files_by_client.end()) ? std::move(fl_it->second) : JsonValue::array();
     list.as_array_mut().push_back(JsonValue(std::move(r)));
   }
 
@@ -1606,9 +1558,6 @@ JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_us
 }
 
 JsonValue DbEngine::get_client_details(int64_t client_id, const std::string& actor_username) {
-  if (!can_user_access_client(actor_username, client_id)) {
-    return make_error("ليست لديك صلاحية الاطلاع على بيانات هذا العميل.");
-  }
   auto rows = query_rows("SELECT * FROM clients WHERE id = ?", {DbParam::from_int(client_id)});
   if (rows.empty()) return make_error("العميل غير موجود.");
 
@@ -1632,40 +1581,21 @@ JsonValue DbEngine::get_client_details(int64_t client_id, const std::string& act
     " AND (COALESCE(fl.file_id, 0) = cf.id OR (cf.is_primary = 1 AND (d.folder_id IS NULL OR COALESCE(fl.file_id, 0) = 0)))) AS docs_count "
     "FROM client_files cf WHERE cf.client_id = ? ORDER BY cf.is_primary DESC, cf.sort_order ASC, cf.id ASC",
     {DbParam::from_int(client_id)});
-
-  bool file_restricted = false;
-  auto allowed_file_ids = get_allowed_file_ids_for_client(actor_username, client_id, file_restricted);
-  std::unordered_set<int64_t> allowed_fset(allowed_file_ids.begin(), allowed_file_ids.end());
-
-  const size_t total_files_count = files.size();
-  int64_t restricted_docs_total = 0;
-  JsonValue files_arr = JsonValue::array();
-  for (auto& f : files) {
-    int64_t fid = f["id"].as_int(0);
-    if (file_restricted && !allowed_fset.count(fid)) continue;
-    restricted_docs_total += f["docs_count"].as_int(0);
-    files_arr.as_array_mut().push_back(JsonValue(f));
-  }
-  bool has_restricted_files = (file_restricted && files_arr.as_array().size() < total_files_count);
-
   auto custom_vals = query_rows("SELECT field_key, field_value FROM client_custom_values WHERE client_id = ?",
                                 {DbParam::from_int(client_id)});
 
   JsonValue client = JsonValue(rows[0]);
+  JsonValue files_arr = JsonValue::array();
+  for (auto& f : files) files_arr.as_array_mut().push_back(JsonValue(f));
   client["files"] = files_arr;
-  client["has_restricted_files"] = has_restricted_files;
 
   JsonValue cv_obj = JsonValue::object();
   for (const auto& cv : custom_vals) {
     cv_obj[cv.at("field_key").as_string()] = cv.at("field_value");
   }
   client["custom_fields"] = cv_obj;
-  if (file_restricted) {
-    client["docs_total"] = restricted_docs_total;
-  } else {
-    auto dc = query_rows("SELECT COUNT(*) AS cnt FROM documents WHERE client_id = ? AND COALESCE(is_deleted, 0) = 0", {DbParam::from_int(client_id)});
-    client["docs_total"] = static_cast<int64_t>(dc.empty() ? 0 : dc[0]["cnt"].as_int(0));
-  }
+  auto dc = query_rows("SELECT COUNT(*) AS cnt FROM documents WHERE client_id = ? AND COALESCE(is_deleted, 0) = 0", {DbParam::from_int(client_id)});
+  client["docs_total"] = static_cast<int64_t>(dc.empty() ? 0 : dc[0]["cnt"].as_int(0));
 
   JsonValue res = make_ok();
   res["client"] = client;
@@ -1794,9 +1724,6 @@ JsonValue DbEngine::add_client(const JsonValue& payload, const std::string& acto
 }
 
 JsonValue DbEngine::update_client(int64_t client_id, const JsonValue& payload, const std::string& actor_username) {
-  if (!can_user_access_client(actor_username, client_id)) {
-    return make_error("ليست لديك صلاحية تعديل بيانات هذا العميل.");
-  }
   auto existing_rows = query_rows("SELECT * FROM clients WHERE id = ?", {DbParam::from_int(client_id)});
   if (existing_rows.empty()) return make_error("العميل غير موجود.");
 
@@ -1888,9 +1815,6 @@ JsonValue DbEngine::update_client(int64_t client_id, const JsonValue& payload, c
 }
 
 JsonValue DbEngine::set_client_archived(int64_t client_id, bool archived, const std::string& actor_username) {
-  if (!can_user_access_client(actor_username, client_id)) {
-    return make_error("ليست لديك صلاحية أرشفة هذا العميل.");
-  }
   exec_sql("UPDATE clients SET archived = ? WHERE id = ?",
            {DbParam::from_int(archived ? 1 : 0), DbParam::from_int(client_id)});
   log_action(actor_username, archived ? "أرشفة عميل" : "استعادة عميل من الأرشيف", "ID=" + std::to_string(client_id));
@@ -1978,14 +1902,6 @@ JsonValue DbEngine::save_clients_order(const JsonValue& ordered_ids) {
 }
 
 JsonValue DbEngine::add_client_file(int64_t client_id, const JsonValue& payload, const std::string& actor_username) {
-  if (!can_user_access_client(actor_username, client_id)) {
-    return make_error("ليست لديك صلاحية الوصول إلى هذا العميل.");
-  }
-  bool file_restricted = false;
-  get_allowed_file_ids_for_client(actor_username, client_id, file_restricted);
-  if (file_restricted) {
-    return make_error("ليست لديك صلاحية إضافة ملفات فرعية لعميل مقيّد الملفات.");
-  }
   std::string fn = sql_compat::normalize_digits(trim_str(payload.get("file_number").as_string()));
   std::string fs = sql_compat::normalize_digits(trim_str(payload.get("file_sub").as_string()));
   std::string lbl = trim_str(payload.get("label").as_string());
@@ -2010,12 +1926,6 @@ JsonValue DbEngine::add_client_file(int64_t client_id, const JsonValue& payload,
 }
 
 JsonValue DbEngine::toggle_client_file_hidden(int64_t file_id, bool hidden, const std::string& actor_username) {
-  auto frows = query_rows("SELECT client_id FROM client_files WHERE id = ?", {DbParam::from_int(file_id)});
-  if (frows.empty()) return make_error("الملف المحدد غير موجود.");
-  int64_t cid = frows[0]["client_id"].as_int(0);
-  if (!can_user_access_file(actor_username, cid, file_id)) {
-    return make_error("ليست لديك صلاحية تعديل هذا الملف.");
-  }
   exec_sql("UPDATE client_files SET is_hidden = ? WHERE id = ?",
            {DbParam::from_int(hidden ? 1 : 0), DbParam::from_int(file_id)});
   log_action(actor_username, hidden ? "إخفاء ملف" : "إظهار ملف", "file_id=" + std::to_string(file_id));
@@ -2026,11 +1936,6 @@ JsonValue DbEngine::toggle_client_file_hidden(int64_t file_id, bool hidden, cons
 JsonValue DbEngine::promote_client_file(int64_t client_id, int64_t file_id, const std::string& actor_username) {
   if (!has_user_permission(actor_username, "can_edit")) {
     return make_error("ليست لديك صلاحية تحويل الملف الفرعي إلى رئيسي.");
-  }
-  bool file_restricted = false;
-  get_allowed_file_ids_for_client(actor_username, client_id, file_restricted);
-  if (file_restricted || !can_user_access_file(actor_username, client_id, file_id)) {
-    return make_error("ليست لديك صلاحية تغيير الملف الرئيسي لهذا العميل.");
   }
   auto target_rows = query_rows(
     "SELECT id, client_id, file_number, file_sub, label, is_primary FROM client_files WHERE id = ? AND client_id = ?",
@@ -2077,11 +1982,6 @@ JsonValue DbEngine::promote_client_file(int64_t client_id, int64_t file_id, cons
 JsonValue DbEngine::delete_client_file(int64_t client_id, int64_t file_id, const std::string& actor_username) {
   if (!has_user_permission(actor_username, "can_delete")) {
     return make_error("ليست لديك صلاحية حذف الملف الفرعي.");
-  }
-  bool file_restricted = false;
-  get_allowed_file_ids_for_client(actor_username, client_id, file_restricted);
-  if (file_restricted || !can_user_access_file(actor_username, client_id, file_id)) {
-    return make_error("ليست لديك صلاحية حذف هذا الملف الفرعي.");
   }
   auto target_rows = query_rows(
     "SELECT id, client_id, file_number, file_sub, is_primary FROM client_files WHERE id = ? AND client_id = ?",
@@ -2155,25 +2055,16 @@ JsonValue DbEngine::delete_custom_field(const std::string& field_key, const std:
 }
 
 JsonValue DbEngine::list_client_folders(int64_t client_id, const std::string& actor_username) {
-  if (!can_user_access_client(actor_username, client_id)) {
-    return make_error("ليست لديك صلاحية الوصول إلى مجلدات هذا العميل.");
-  }
   auto rows = query_rows(
     "SELECT f.id, f.client_id, f.parent_id, f.file_id, f.folder_name, "
     "(SELECT COUNT(*) FROM documents d WHERE d.folder_id = f.id AND COALESCE(d.is_deleted, 0) = 0) AS docs_count, "
     "(SELECT COUNT(*) FROM folders s WHERE s.parent_id = f.id) AS sub_count "
     "FROM folders f WHERE f.client_id = ? ORDER BY COALESCE(f.parent_id, 0) ASC, f.id ASC",
     {DbParam::from_int(client_id)});
-
-  bool file_restricted = false;
-  get_allowed_file_ids_for_client(actor_username, client_id, file_restricted);
-
+  const std::set<int64_t> denied_folders = denied_folder_ids(actor_username);
   JsonValue arr = JsonValue::array();
   for (auto& r : rows) {
-    if (file_restricted) {
-      int64_t rfid = r["file_id"].as_int(0);
-      if (!can_user_access_file(actor_username, client_id, rfid)) continue;
-    }
+    if (!denied_folders.empty() && denied_folders.count(r["id"].as_int(0))) continue;
     arr.as_array_mut().push_back(JsonValue(r));
   }
   JsonValue res = make_ok();
@@ -2182,10 +2073,6 @@ JsonValue DbEngine::list_client_folders(int64_t client_id, const std::string& ac
 }
 
 JsonValue DbEngine::add_folder(int64_t client_id, int64_t parent_id, int64_t file_id, const std::string& name, const std::string& actor_username) {
-  if (!can_user_access_file(actor_username, client_id, file_id) ||
-      (parent_id > 0 && !can_user_access_folder(actor_username, parent_id))) {
-    return make_error("ليست لديك صلاحية إنشاء مجلد في هذا الملف.");
-  }
   std::string clean = trim_str(name);
   if (clean.empty()) return make_error("أدخل اسم المجلد.");
   int64_t fid = insert_returning_id(
@@ -2203,9 +2090,6 @@ JsonValue DbEngine::add_folder(int64_t client_id, int64_t parent_id, int64_t fil
 }
 
 JsonValue DbEngine::rename_folder(int64_t folder_id, const std::string& new_name, const std::string& actor_username) {
-  if (!can_user_access_folder(actor_username, folder_id)) {
-    return make_error("ليست لديك صلاحية تعديل هذا المجلد.");
-  }
   std::string clean = trim_str(new_name);
   if (clean.empty()) return make_error("أدخل الاسم الجديد.");
   exec_sql("UPDATE folders SET folder_name = ? WHERE id = ?",
@@ -2216,9 +2100,6 @@ JsonValue DbEngine::rename_folder(int64_t folder_id, const std::string& new_name
 }
 
 JsonValue DbEngine::delete_folder(int64_t folder_id, const std::string& actor_username) {
-  if (!can_user_access_folder(actor_username, folder_id)) {
-    return make_error("ليست لديك صلاحية حذف هذا المجلد.");
-  }
   std::vector<int64_t> ids{folder_id};
   for (size_t i = 0; i < ids.size(); ++i) {
     auto kids = query_rows("SELECT id FROM folders WHERE parent_id = ?", {DbParam::from_int(ids[i])});
@@ -2241,10 +2122,6 @@ JsonValue DbEngine::delete_folder(int64_t folder_id, const std::string& actor_us
 }
 
 JsonValue DbEngine::restore_default_folders(int64_t client_id, int64_t file_id, const std::string& actor_username) {
-  if (!can_user_access_client(actor_username, client_id) ||
-      (file_id > 0 && !can_user_access_file(actor_username, client_id, file_id))) {
-    return make_error("ليست لديك صلاحية استعادة مجلدات هذا الملف.");
-  }
   auto cl_flags = query_rows("SELECT is_vat, is_withholding FROM clients WHERE id = ?", {DbParam::from_int(client_id)});
   bool is_vat = !cl_flags.empty() && cl_flags[0]["is_vat"].as_int(0) != 0;
   bool is_wh = !cl_flags.empty() && cl_flags[0]["is_withholding"].as_int(0) != 0;
@@ -2254,18 +2131,7 @@ JsonValue DbEngine::restore_default_folders(int64_t client_id, int64_t file_id, 
     bool is_prim = !cf.empty() && cf[0]["is_primary"].as_int(0) != 0;
     ensure_file_default_folders(client_id, file_id, is_prim, is_vat, is_wh);
   } else {
-    bool file_restricted = false;
-    auto allowed = get_allowed_file_ids_for_client(actor_username, client_id, file_restricted);
-    if (file_restricted) {
-      for (int64_t afid : allowed) {
-        auto cf = query_rows("SELECT is_primary FROM client_files WHERE id = ? AND client_id = ?",
-                             {DbParam::from_int(afid), DbParam::from_int(client_id)});
-        bool is_prim = !cf.empty() && cf[0]["is_primary"].as_int(0) != 0;
-        ensure_file_default_folders(client_id, afid, is_prim, is_vat, is_wh);
-      }
-    } else {
-      ensure_client_default_folders(client_id, is_vat, is_wh);
-    }
+    ensure_client_default_folders(client_id, is_vat, is_wh);
   }
   log_action(actor_username, "استعادة المجلدات الافتراضية", "client=" + std::to_string(client_id) + (file_id > 0 ? (" file=" + std::to_string(file_id)) : ""));
   bump_sync();
@@ -2273,14 +2139,13 @@ JsonValue DbEngine::restore_default_folders(int64_t client_id, int64_t file_id, 
 }
 
 JsonValue DbEngine::list_folder_documents(int64_t client_id, int64_t folder_id, const std::string& actor_username) {
-  if (!can_user_access_client(actor_username, client_id)) {
-    return make_error("ليست لديك صلاحية الوصول إلى مستندات هذا العميل.");
-  }
-  if (folder_id > 0 && !can_user_access_folder(actor_username, folder_id)) {
-    return make_error("ليست لديك صلاحية الوصول إلى هذا المجلد.");
-  }
-  if (folder_id <= 0 && !can_user_access_file(actor_username, client_id, 0)) {
-    return make_error("ليست لديك صلاحية الوصول إلى هذا الملف.");
+  if (folder_id > 0) {
+    const std::set<int64_t> denied_folders = denied_folder_ids(actor_username);
+    if (denied_folders.count(folder_id)) {
+      JsonValue res_empty = make_ok();
+      res_empty["documents"] = JsonValue::array();
+      return res_empty;
+    }
   }
   std::string sql = "SELECT id, client_id, doc_title, doc_year, COALESCE(doc_date, '') AS doc_date, file_path, uploaded_at, folder_id FROM documents WHERE client_id = ? AND COALESCE(is_deleted, 0) = 0";
   std::vector<DbParam> params = {DbParam::from_int(client_id)};
@@ -2301,10 +2166,6 @@ JsonValue DbEngine::list_folder_documents(int64_t client_id, int64_t folder_id, 
 
 JsonValue DbEngine::add_documents(int64_t client_id, int64_t folder_id, const std::string& title, const std::string& doc_date,
                                   const std::string& year, const std::vector<std::string>& source_paths, const std::string& actor_username) {
-  if (!can_user_access_client(actor_username, client_id) ||
-      (folder_id > 0 ? !can_user_access_folder(actor_username, folder_id) : !can_user_access_file(actor_username, client_id, 0))) {
-    return make_error("ليست لديك صلاحية رفع مستندات في هذا المسار.");
-  }
   if (source_paths.empty()) return make_error("لم يتم اختيار أي ملفات.");
   auto cl = query_rows("SELECT client_name, file_number, file_sub FROM clients WHERE id = ?", {DbParam::from_int(client_id)});
   if (cl.empty()) return make_error("العميل غير موجود.");
@@ -2401,10 +2262,6 @@ JsonValue DbEngine::add_documents(int64_t client_id, int64_t folder_id, const st
 
 JsonValue DbEngine::update_document(int64_t doc_id, const std::string& title, const std::string& doc_date,
                                     const std::string& year, int64_t folder_id, const std::string& actor_username) {
-  if (!can_user_access_document(actor_username, doc_id) ||
-      (folder_id > 0 && !can_user_access_folder(actor_username, folder_id))) {
-    return make_error("ليست لديك صلاحية تعديل هذا المستند.");
-  }
   std::string clean_title = trim_str(title);
   if (clean_title.empty()) return make_error("أدخل اسم المستند.");
 
@@ -2437,10 +2294,6 @@ JsonValue DbEngine::update_document(int64_t doc_id, const std::string& title, co
 }
 
 JsonValue DbEngine::move_document(int64_t doc_id, int64_t target_folder_id, const std::string& actor_username) {
-  if (!can_user_access_document(actor_username, doc_id) ||
-      (target_folder_id > 0 && !can_user_access_folder(actor_username, target_folder_id))) {
-    return make_error("ليست لديك صلاحية نقل هذا المستند.");
-  }
   exec_sql("UPDATE documents SET folder_id = ? WHERE id = ?",
            {target_folder_id > 0 ? DbParam::from_int(target_folder_id) : DbParam::null(), DbParam::from_int(doc_id)});
   log_action(actor_username, "نقل مستند", "doc_id=" + std::to_string(doc_id));
@@ -2449,9 +2302,6 @@ JsonValue DbEngine::move_document(int64_t doc_id, int64_t target_folder_id, cons
 }
 
 JsonValue DbEngine::delete_document(int64_t doc_id, const std::string& actor_username) {
-  if (!can_user_access_document(actor_username, doc_id)) {
-    return make_error("ليست لديك صلاحية حذف هذا المستند.");
-  }
   // Soft delete into 90-day recycle bin (file stays on disk until purged after 90 days or by admin)
   int64_t now_ts = epoch_seconds();
   exec_sql("UPDATE documents SET is_deleted = 1, deleted_at = ?, deleted_ts = ?, deleted_by = ? WHERE id = ?",
@@ -2585,10 +2435,8 @@ JsonValue DbEngine::search_documents(const std::string& query, const std::string
 
   std::string q = "%" + to_lower_ascii(trim_str(query)) + "%";
   std::string sql =
-    "SELECT d.id, d.client_id, c.client_name, c.file_number, d.doc_title, d.doc_year, COALESCE(d.doc_date, '') AS doc_date, d.file_path, d.uploaded_at, d.folder_id, "
-    "COALESCE(fl.file_id, 0) AS file_id "
+    "SELECT d.id, d.client_id, c.client_name, c.file_number, d.doc_title, d.doc_year, COALESCE(d.doc_date, '') AS doc_date, d.file_path, d.uploaded_at, d.folder_id "
     "FROM documents d JOIN clients c ON c.id = d.client_id "
-    "LEFT JOIN folders fl ON fl.id = d.folder_id "
     "LEFT JOIN document_text_index idx ON idx.doc_id = d.id "
     "WHERE COALESCE(d.is_deleted, 0) = 0 "
     "AND (LOWER(d.doc_title) LIKE ? OR LOWER(d.file_path) LIKE ? OR LOWER(c.client_name) LIKE ? OR LOWER(COALESCE(idx.normalized_text,'')) LIKE ?) ";
@@ -2596,40 +2444,21 @@ JsonValue DbEngine::search_documents(const std::string& query, const std::string
   if (restricted) {
     sql += "AND d.client_id IN (SELECT client_id FROM user_clients WHERE user_id = ?) ";
     params.push_back(DbParam::from_int(uid));
+    const std::set<int64_t> denied_folders = denied_folder_ids(actor_username);
+    if (!denied_folders.empty()) {
+      sql += "AND (d.folder_id IS NULL OR d.folder_id NOT IN (" + int_list_sql(denied_folders) + ")) ";
+    }
   }
-  sql += "ORDER BY d.id DESC LIMIT 200";
+  sql += "ORDER BY d.id DESC LIMIT 120";
   auto rows = query_rows(sql, params);
-
-  std::unordered_map<int64_t, std::unordered_set<int64_t>> allowed_files_by_client;
-  if (restricted) {
-    auto ucf_rows = query_rows("SELECT client_id, file_id FROM user_client_files WHERE user_id = ?", {DbParam::from_int(uid)});
-    for (const auto& ucf : ucf_rows) {
-      allowed_files_by_client[ucf.at("client_id").as_int(0)].insert(ucf.at("file_id").as_int(0));
-    }
-  }
-
   JsonValue arr = JsonValue::array();
-  for (auto& r : rows) {
-    if (restricted && !allowed_files_by_client.empty()) {
-      int64_t cid = r["client_id"].as_int(0);
-      auto af_it = allowed_files_by_client.find(cid);
-      if (af_it != allowed_files_by_client.end() && !af_it->second.empty()) {
-        int64_t rfid = r["file_id"].as_int(0);
-        if (!can_user_access_file(actor_username, cid, rfid)) continue;
-      }
-    }
-    arr.as_array_mut().push_back(JsonValue(r));
-    if (arr.as_array().size() >= 120) break;
-  }
+  for (auto& r : rows) arr.as_array_mut().push_back(JsonValue(r));
   JsonValue res = make_ok();
   res["results"] = arr;
   return res;
 }
 
-std::string DbEngine::resolve_doc_abs_path(int64_t doc_id, const std::string& actor_username) {
-  if (!trim_str(actor_username).empty() && !can_user_access_document(actor_username, doc_id)) {
-    return "";
-  }
+std::string DbEngine::resolve_doc_abs_path(int64_t doc_id) {
   auto rows = query_rows("SELECT file_path FROM documents WHERE id = ?", {DbParam::from_int(doc_id)});
   if (rows.empty()) return "";
   fs::path fp = u8p(rows[0]["file_path"].as_string());
@@ -2643,9 +2472,6 @@ std::string DbEngine::resolve_doc_abs_path(int64_t doc_id, const std::string& ac
 }
 
 JsonValue DbEngine::list_client_portals(int64_t client_id, const std::string& actor_username) {
-  if (!can_user_access_client(actor_username, client_id)) {
-    return make_error("ليست لديك صلاحية الاطلاع على بيانات هذا العميل.");
-  }
   if (!trim_str(actor_username).empty() && !has_user_permission(actor_username, "can_view_portals")) {
     return make_error("ليست لديك صلاحية الاطلاع على بيانات المنظومة الإلكترونية.");
   }
@@ -2658,9 +2484,6 @@ JsonValue DbEngine::list_client_portals(int64_t client_id, const std::string& ac
 }
 
 JsonValue DbEngine::save_client_portal(int64_t client_id, const JsonValue& payload, const std::string& actor_username) {
-  if (!can_user_access_client(actor_username, client_id)) {
-    return make_error("ليست لديك صلاحية تعديل بيانات هذا العميل.");
-  }
   std::string key = trim_str(payload.get("portal_key").as_string());
   if (key.empty()) return make_error("حدد المنظومة.");
   exec_sql(
@@ -2686,9 +2509,6 @@ bool is_valid_report_category(const std::string& cat) {
 } // namespace
 
 JsonValue DbEngine::list_client_reports(int64_t client_id, const std::string& category, const std::string& actor_username) {
-  if (!can_user_access_client(actor_username, client_id)) {
-    return make_error("ليست لديك صلاحية الاطلاع على بيانات هذا العميل.");
-  }
   if (!trim_str(actor_username).empty() && !has_user_permission(actor_username, "can_view_reports")) {
     return make_error("ليست لديك صلاحية الاطلاع على تقارير العميل.");
   }
@@ -2750,9 +2570,6 @@ JsonValue DbEngine::list_client_reports(int64_t client_id, const std::string& ca
 
 JsonValue DbEngine::add_client_report(int64_t client_id, const JsonValue& payload, const std::string& actor_username) {
   if (client_id <= 0) return make_error("العميل غير محدد.");
-  if (!can_user_access_client(actor_username, client_id)) {
-    return make_error("ليست لديك صلاحية إضافة تقارير لهذا العميل.");
-  }
   std::string cat = trim_str(payload.get("category").as_string());
   if (!is_valid_report_category(cat)) return make_error("نوع التقرير غير صالح.");
   std::string title = trim_str(payload.get("report_title").as_string());
@@ -2784,11 +2601,8 @@ JsonValue DbEngine::add_client_report(int64_t client_id, const JsonValue& payloa
 
 JsonValue DbEngine::update_client_report(int64_t report_id, const JsonValue& payload, const std::string& actor_username) {
   if (report_id <= 0) return make_error("التقرير غير محدد.");
-  auto existing = query_rows("SELECT id, client_id, created_by FROM client_reports WHERE id = ?", {DbParam::from_int(report_id)});
+  auto existing = query_rows("SELECT id, created_by FROM client_reports WHERE id = ?", {DbParam::from_int(report_id)});
   if (existing.empty()) return make_error("التقرير غير موجود.");
-  if (!can_user_access_client(actor_username, existing[0]["client_id"].as_int(0))) {
-    return make_error("ليست لديك صلاحية تعديل تقارير هذا العميل.");
-  }
   if (!is_admin_user(actor_username) &&
       existing[0]["created_by"].as_string() != trim_str(actor_username)) {
     return make_error("تعديل التقرير متاح فقط للمستخدم الذي أضافه أو للمدير العام.");
@@ -2811,11 +2625,6 @@ JsonValue DbEngine::update_client_report(int64_t report_id, const JsonValue& pay
 
 JsonValue DbEngine::delete_client_report(int64_t report_id, const std::string& actor_username) {
   if (report_id <= 0) return make_error("التقرير غير محدد.");
-  auto existing = query_rows("SELECT client_id FROM client_reports WHERE id = ?", {DbParam::from_int(report_id)});
-  if (existing.empty()) return make_error("التقرير غير موجود.");
-  if (!can_user_access_client(actor_username, existing[0]["client_id"].as_int(0))) {
-    return make_error("ليست لديك صلاحية حذف تقارير هذا العميل.");
-  }
   if (!has_user_permission(actor_username, "can_delete")) {
     return make_error("ليست لديك صلاحية حذف التقارير.");
   }
@@ -2825,10 +2634,7 @@ JsonValue DbEngine::delete_client_report(int64_t report_id, const std::string& a
   return make_ok();
 }
 
-JsonValue DbEngine::list_reminders(int64_t client_id, const std::string& actor_username) {
-  if (!trim_str(actor_username).empty() && !can_user_access_client(actor_username, client_id)) {
-    return make_error("ليست لديك صلاحية الاطلاع على تنبيهات هذا العميل.");
-  }
+JsonValue DbEngine::list_reminders(int64_t client_id) {
   auto rows = query_rows("SELECT * FROM reminders WHERE client_id = ? ORDER BY done ASC, due_date ASC",
                          {DbParam::from_int(client_id)});
   JsonValue arr = JsonValue::array();
@@ -2862,9 +2668,6 @@ JsonValue DbEngine::list_upcoming_reminders(const std::string& actor_username) {
 }
 
 JsonValue DbEngine::add_reminder(int64_t client_id, const std::string& title, const std::string& due_date, const std::string& actor_username) {
-  if (!can_user_access_client(actor_username, client_id)) {
-    return make_error("ليست لديك صلاحية إضافة تنبيه لهذا العميل.");
-  }
   if (trim_str(title).empty() || trim_str(due_date).empty()) return make_error("أدخل عنوان التنبيه وتاريخ الاستحقاق.");
   insert_returning_id("INSERT INTO reminders (client_id, title, due_date, done) VALUES (?, ?, ?, 0)",
                       {DbParam::from_int(client_id), DbParam::from_text(trim_str(title)), DbParam::from_text(trim_str(due_date))});
@@ -2874,11 +2677,6 @@ JsonValue DbEngine::add_reminder(int64_t client_id, const std::string& title, co
 }
 
 JsonValue DbEngine::toggle_reminder(int64_t reminder_id, bool done, const std::string& actor_username) {
-  auto rows = query_rows("SELECT client_id FROM reminders WHERE id = ?", {DbParam::from_int(reminder_id)});
-  if (rows.empty()) return make_error("التنبيه غير موجود.");
-  if (!can_user_access_client(actor_username, rows[0]["client_id"].as_int(0))) {
-    return make_error("ليست لديك صلاحية تعديل هذا التنبيه.");
-  }
   exec_sql("UPDATE reminders SET done = ? WHERE id = ?",
            {DbParam::from_int(done ? 1 : 0), DbParam::from_int(reminder_id)});
   log_action(actor_username, done ? "إنهاء تنبيه" : "إعادة فتح تنبيه", "ID=" + std::to_string(reminder_id));
@@ -2887,11 +2685,6 @@ JsonValue DbEngine::toggle_reminder(int64_t reminder_id, bool done, const std::s
 }
 
 JsonValue DbEngine::delete_reminder(int64_t reminder_id, const std::string& actor_username) {
-  auto rows = query_rows("SELECT client_id FROM reminders WHERE id = ?", {DbParam::from_int(reminder_id)});
-  if (rows.empty()) return make_error("التنبيه غير موجود.");
-  if (!can_user_access_client(actor_username, rows[0]["client_id"].as_int(0))) {
-    return make_error("ليست لديك صلاحية حذف هذا التنبيه.");
-  }
   exec_sql("DELETE FROM reminders WHERE id = ?", {DbParam::from_int(reminder_id)});
   log_action(actor_username, "حذف تنبيه", "ID=" + std::to_string(reminder_id));
   bump_sync();
@@ -2929,10 +2722,8 @@ JsonValue DbEngine::list_users() {
     }
     r["allowed_client_ids"] = allowed;
     JsonValue allowed_files = JsonValue::array();
-    for (const auto& ucf : ucf_rows) {
-      if (ucf.at("user_id").as_int(0) == uid) {
-        allowed_files.as_array_mut().push_back(ucf.at("file_id"));
-      }
+    for (const auto& uf : ucf_rows) {
+      if (uf.at("user_id").as_int(0) == uid) allowed_files.as_array_mut().push_back(uf.at("file_id"));
     }
     r["allowed_file_ids"] = allowed_files;
     arr.as_array_mut().push_back(JsonValue(r));
@@ -2980,25 +2771,14 @@ JsonValue DbEngine::add_user(const JsonValue& payload, const std::string& actor_
      DbParam::from_text(payload.get("avatar_b64").as_string())});
 
   if (uid > 0 && scope == "selected") {
-    std::unordered_set<int64_t> allowed_cids;
-    for (const auto& cid_v : payload.get("allowed_client_ids").as_array()) {
-      int64_t cid = cid_v.as_int(0);
-      if (cid <= 0) continue;
-      if (exec_sql("INSERT INTO user_clients (user_id, client_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                   {DbParam::from_int(uid), DbParam::from_int(cid)})) {
-        allowed_cids.insert(cid);
-      }
+    for (const auto& cid : payload.get("allowed_client_ids").as_array()) {
+      exec_sql("INSERT INTO user_clients (user_id, client_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+               {DbParam::from_int(uid), DbParam::from_int(cid.as_int())});
     }
-    for (const auto& fid_v : payload.get("allowed_file_ids").as_array()) {
-      int64_t fid = fid_v.as_int(0);
-      if (fid <= 0) continue;
-      auto cf = query_rows("SELECT client_id FROM client_files WHERE id = ?", {DbParam::from_int(fid)});
-      if (cf.empty()) continue;
-      int64_t fcid = cf[0]["client_id"].as_int(0);
-      if (allowed_cids.count(fcid)) {
-        exec_sql("INSERT INTO user_client_files (user_id, client_id, file_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-                 {DbParam::from_int(uid), DbParam::from_int(fcid), DbParam::from_int(fid)});
-      }
+
+    for (const auto& fid : payload.get("allowed_file_ids").as_array()) {
+      exec_sql("INSERT INTO user_client_files (user_id, file_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+               {DbParam::from_int(uid), DbParam::from_int(fid.as_int())});
     }
   }
   log_action(actor_username, "إضافة مستخدم", u + " (" + role_label_ar(role) + ")");
@@ -3036,29 +2816,17 @@ JsonValue DbEngine::update_user(int64_t user_id, const JsonValue& payload, const
      DbParam::from_int(vp_port ? 1 : 0), DbParam::from_int(vp_rep ? 1 : 0),
      DbParam::from_int(user_id)});
 
-  if (scope != "selected" || payload.contains("allowed_client_ids") || payload.contains("allowed_file_ids")) {
-    exec_sql("DELETE FROM user_client_files WHERE user_id = ?", {DbParam::from_int(user_id)});
+  if (scope == "selected" || payload.contains("allowed_client_ids")) {
     exec_sql("DELETE FROM user_clients WHERE user_id = ?", {DbParam::from_int(user_id)});
+    exec_sql("DELETE FROM user_client_files WHERE user_id = ?", {DbParam::from_int(user_id)});
     if (scope == "selected") {
-      std::unordered_set<int64_t> allowed_cids;
-      for (const auto& cid_v : payload.get("allowed_client_ids").as_array()) {
-        int64_t cid = cid_v.as_int(0);
-        if (cid <= 0) continue;
-        if (exec_sql("INSERT INTO user_clients (user_id, client_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                     {DbParam::from_int(user_id), DbParam::from_int(cid)})) {
-          allowed_cids.insert(cid);
-        }
+      for (const auto& cid : payload.get("allowed_client_ids").as_array()) {
+        exec_sql("INSERT INTO user_clients (user_id, client_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                 {DbParam::from_int(user_id), DbParam::from_int(cid.as_int())});
       }
-      for (const auto& fid_v : payload.get("allowed_file_ids").as_array()) {
-        int64_t fid = fid_v.as_int(0);
-        if (fid <= 0) continue;
-        auto cf = query_rows("SELECT client_id FROM client_files WHERE id = ?", {DbParam::from_int(fid)});
-        if (cf.empty()) continue;
-        int64_t fcid = cf[0]["client_id"].as_int(0);
-        if (allowed_cids.count(fcid)) {
-          exec_sql("INSERT INTO user_client_files (user_id, client_id, file_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-                   {DbParam::from_int(user_id), DbParam::from_int(fcid), DbParam::from_int(fid)});
-        }
+      for (const auto& fid : payload.get("allowed_file_ids").as_array()) {
+        exec_sql("INSERT INTO user_client_files (user_id, file_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                 {DbParam::from_int(user_id), DbParam::from_int(fid.as_int())});
       }
     }
   }
@@ -3184,7 +2952,7 @@ JsonValue DbEngine::create_backup(const std::string& dest_file, const std::strin
   tables["client_reports"] = dump_table("SELECT * FROM client_reports ORDER BY id ASC");
   tables["reminders"] = dump_table("SELECT * FROM reminders ORDER BY id ASC");
   tables["user_clients"] = dump_table("SELECT * FROM user_clients ORDER BY user_id ASC, client_id ASC");
-  tables["user_client_files"] = dump_table("SELECT * FROM user_client_files ORDER BY user_id ASC, client_id ASC, file_id ASC");
+  tables["user_client_files"] = dump_table("SELECT * FROM user_client_files ORDER BY user_id ASC, file_id ASC");
   tables["custom_client_fields"] = dump_table("SELECT * FROM custom_client_fields ORDER BY id ASC");
   tables["client_custom_values"] = dump_table("SELECT * FROM client_custom_values ORDER BY client_id ASC, field_key ASC");
   tables["audit_log"] = dump_table("SELECT * FROM audit_log ORDER BY id ASC");
@@ -3452,114 +3220,90 @@ JsonValue DbEngine::restore_backup(const std::string& backup_file, const std::st
     exec_sql("PRAGMA foreign_keys = OFF");
   }
 
-  bool in_tx = begin_tx();
-  bool tx_ok = true;
-  std::string tx_err;
-
   const std::vector<std::string> delete_order = {
-    "document_text_index", "documents", "folders", "user_client_files", "client_files",
-    "client_portals", "client_reports", "reminders", "user_clients",
+    "document_text_index", "documents", "folders", "client_files",
+    "client_portals", "client_reports", "reminders", "user_client_files", "user_clients",
     "client_custom_values", "custom_client_fields", "audit_log", "clients"
   };
   for (const auto& tbl : delete_order) {
-    if (!exec_sql("DELETE FROM " + tbl, {}, &tx_err)) {
-      tx_ok = false;
-      break;
-    }
+    exec_sql("DELETE FROM " + tbl);
   }
 
   const JsonValue& doc_files_map = manifest_json.get("doc_files");
   bool restore_users = !tables.get("users").as_array().empty();
-  if (tx_ok && restore_users) {
-    if (!exec_sql("DELETE FROM user_presence", {}, &tx_err) ||
-        !exec_sql("DELETE FROM users", {}, &tx_err)) {
-      tx_ok = false;
-    }
+  if (restore_users) {
+    exec_sql("DELETE FROM user_presence");
+    exec_sql("DELETE FROM users");
   }
 
   const std::vector<std::string> insert_order = {
     "users", "clients", "client_files", "folders", "documents",
-    "document_text_index", "client_portals", "client_reports", "reminders",
-    "user_clients", "user_client_files",
+    "document_text_index", "client_portals", "client_reports", "reminders", "user_clients", "user_client_files",
     "custom_client_fields", "client_custom_values", "audit_log"
   };
 
   int64_t restored_clients = 0;
   int64_t restored_docs = 0;
 
-  if (tx_ok) {
-    for (const auto& tbl : insert_order) {
-      if (!tx_ok) break;
-      if (tbl == "users" && !restore_users) continue;
-      const auto& rows = tables.get(tbl).as_array();
-      for (const auto& row_val : rows) {
-        if (!row_val.is_object()) continue;
-        std::string col_names, placeholders;
-        std::vector<DbParam> params;
-        int64_t doc_id_for_row = row_val.get("id").as_int(0);
+  for (const auto& tbl : insert_order) {
+    if (tbl == "users" && !restore_users) continue;
+    const auto& rows = tables.get(tbl).as_array();
+    for (const auto& row_val : rows) {
+      if (!row_val.is_object()) continue;
+      std::string col_names, placeholders;
+      std::vector<DbParam> params;
+      int64_t doc_id_for_row = row_val.get("id").as_int(0);
 
-        for (const auto& [col, val] : row_val.as_object()) {
-          if (!is_safe_sql_ident(col)) continue;
-          if (!col_names.empty()) {
-            col_names += ", ";
-            placeholders += ", ";
-          }
-          col_names += col;
-          placeholders += "?";
+      for (const auto& [col, val] : row_val.as_object()) {
+        if (!is_safe_sql_ident(col)) continue;
+        if (!col_names.empty()) {
+          col_names += ", ";
+          placeholders += ", ";
+        }
+        col_names += col;
+        placeholders += "?";
 
-          if (tbl == "folders" && col == "parent_id" && val.is_number() && val.as_int(0) <= 0) {
-            params.push_back(DbParam::null());
-          } else if (tbl == "documents" && col == "folder_id" && val.is_number() && val.as_int(0) <= 0) {
-            params.push_back(DbParam::null());
-          } else if (tbl == "documents" && col == "file_path") {
-            std::string mapped_zip = doc_files_map.get(std::to_string(doc_id_for_row)).as_string();
-            if (!mapped_zip.empty()) {
-              std::string lc = to_lower_ascii(mapped_zip);
-              std::string sub_rel = (lc.rfind("archive/", 0) == 0) ? mapped_zip.substr(8) : mapped_zip;
-              std::string clean_sub;
-              if (xlsx_compat::sanitize_zip_rel_path(sub_rel, clean_sub)) {
-                fs::path restored_abs = u8p(archive_dir_) / u8p(clean_sub);
-                std::string stored_rel = p8(fs::relative(restored_abs, u8p(data_dir_), ec));
-                if (ec || stored_rel.empty() || stored_rel.rfind("..", 0) == 0) {
-                  ec.clear();
-                  stored_rel = p8(restored_abs);
-                }
-                params.push_back(DbParam::from_text(stored_rel));
-              } else {
-                params.push_back(json_to_db_param(val));
+        if (tbl == "folders" && col == "parent_id" && val.is_number() && val.as_int(0) <= 0) {
+          params.push_back(DbParam::null());
+        } else if (tbl == "documents" && col == "folder_id" && val.is_number() && val.as_int(0) <= 0) {
+          params.push_back(DbParam::null());
+        } else if (tbl == "documents" && col == "file_path") {
+          std::string mapped_zip = doc_files_map.get(std::to_string(doc_id_for_row)).as_string();
+          if (!mapped_zip.empty()) {
+            std::string lc = to_lower_ascii(mapped_zip);
+            std::string sub_rel = (lc.rfind("archive/", 0) == 0) ? mapped_zip.substr(8) : mapped_zip;
+            std::string clean_sub;
+            if (xlsx_compat::sanitize_zip_rel_path(sub_rel, clean_sub)) {
+              fs::path restored_abs = u8p(archive_dir_) / u8p(clean_sub);
+              std::string stored_rel = p8(fs::relative(restored_abs, u8p(data_dir_), ec));
+              if (ec || stored_rel.empty() || stored_rel.rfind("..", 0) == 0) {
+                ec.clear();
+                stored_rel = p8(restored_abs);
               }
+              params.push_back(DbParam::from_text(stored_rel));
             } else {
               params.push_back(json_to_db_param(val));
             }
           } else {
             params.push_back(json_to_db_param(val));
           }
+        } else {
+          params.push_back(json_to_db_param(val));
         }
+      }
 
-        if (col_names.empty()) continue;
-        std::string sql = "INSERT INTO " + tbl + " (" + col_names + ") VALUES (" + placeholders + ")";
-        if (!exec_sql(sql, params, &tx_err)) {
-          tx_ok = false;
-          break;
-        }
+      if (col_names.empty()) continue;
+      std::string sql = "INSERT INTO " + tbl + " (" + col_names + ") VALUES (" + placeholders + ")";
+      if (exec_sql(sql, params)) {
         if (tbl == "clients") ++restored_clients;
         else if (tbl == "documents") ++restored_docs;
       }
+    }
 
-      if (tx_ok && is_pg() && tbl != "document_text_index" && tbl != "user_clients" &&
-          tbl != "user_client_files" && tbl != "client_custom_values" && tbl != "user_presence") {
-        exec_sql("SELECT setval(pg_get_serial_sequence('" + tbl + "', 'id'), COALESCE((SELECT MAX(id) FROM " + tbl + "), 1), true)");
-      }
+    if (is_pg() && tbl != "document_text_index" && tbl != "user_clients" && tbl != "user_client_files" && tbl != "client_custom_values") {
+      exec_sql("SELECT setval(pg_get_serial_sequence('" + tbl + "', 'id'), COALESCE((SELECT MAX(id) FROM " + tbl + "), 1), true)");
     }
   }
-
-  if (!tx_ok) {
-    if (in_tx) rollback_tx();
-    if (!is_pg()) exec_sql("PRAGMA foreign_keys = ON");
-    return make_error("فشلت استعادة قاعدة البيانات وتم التراجع عن التغييرات لحماية البيانات: " + tx_err);
-  }
-
-  if (in_tx) commit_tx();
 
   if (!is_pg()) {
     exec_sql("PRAGMA foreign_keys = ON");

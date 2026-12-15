@@ -99,7 +99,6 @@ struct PendingShellOp {
   std::string orientation;
   std::string paper_size;
   std::string stamp_text;
-  std::string page_ranges;
 };
 
 std::string build_mandatory_print_stamp_utf8(const std::string& actor) {
@@ -310,7 +309,6 @@ clienix::JsonValue list_printers_json() {
 
 struct AppState {
   HWND hwnd = nullptr;
-  std::weak_ptr<AppState> self_weak;
   ComPtr<ICoreWebView2Environment> webview_env;
   ComPtr<ICoreWebView2Controller> controller;
   ComPtr<ICoreWebView2> webview;
@@ -490,9 +488,6 @@ void apply_print_opts_to_devmode(DEVMODEW* dm,
   if (paper_size == "letter") {
     dm->dmFields |= DM_PAPERSIZE;
     dm->dmPaperSize = DMPAPER_LETTER;
-  } else if (paper_size == "a5") {
-    dm->dmFields |= DM_PAPERSIZE;
-    dm->dmPaperSize = DMPAPER_A5;
   } else if (paper_size == "a4") {
     dm->dmFields |= DM_PAPERSIZE;
     dm->dmPaperSize = DMPAPER_A4;
@@ -548,7 +543,6 @@ bool configure_wv2_print_settings(AppState& state,
                                   const std::string& duplex,
                                   const std::string& orientation,
                                   const std::string& paper_size,
-                                  const std::string& page_ranges_utf8,
                                   const std::string& footer_stamp_utf8,
                                   ComPtr<ICoreWebView2PrintSettings>& out_settings) {
   out_settings.Reset();
@@ -565,9 +559,6 @@ bool configure_wv2_print_settings(AppState& state,
   if (paper_size == "letter") {
     out_settings->put_PageWidth(8.5);
     out_settings->put_PageHeight(11.0);
-  } else if (paper_size == "a5") {
-    out_settings->put_PageWidth(5.8268);
-    out_settings->put_PageHeight(8.2677);
   } else {
     out_settings->put_PageWidth(8.2677);
     out_settings->put_PageHeight(11.6929);
@@ -592,17 +583,6 @@ bool configure_wv2_print_settings(AppState& state,
       ps2->put_Duplex(COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_SHORT_EDGE);
     } else {
       ps2->put_Duplex(COREWEBVIEW2_PRINT_DUPLEX_ONE_SIDED);
-    }
-    std::string clean_ranges;
-    bool has_digit = false;
-    for (char ch : page_ranges_utf8) {
-      if ((ch >= '0' && ch <= '9') || ch == '-' || ch == ',' || ch == ' ') {
-        if (ch >= '0' && ch <= '9') has_digit = true;
-        clean_ranges.push_back(ch);
-      }
-    }
-    if (has_digit) {
-      ps2->put_PageRanges(utf8_to_wide(clean_ranges).c_str());
     }
   }
   return true;
@@ -764,7 +744,7 @@ void print_pdf_offscreen_webview(AppState& state,
               ComPtr<ICoreWebView2_16> wv16;
               ComPtr<ICoreWebView2PrintSettings> psettings;
               if (FAILED(wv.As(&wv16)) || !wv16 ||
-                  !configure_wv2_print_settings(state, printer_utf8, op_copy->duplex, op_copy->orientation, op_copy->paper_size, op_copy->page_ranges, stamp_utf8, psettings)) {
+                  !configure_wv2_print_settings(state, printer_utf8, op_copy->duplex, op_copy->orientation, op_copy->paper_size, stamp_utf8, psettings)) {
                 (*ctrl_holder)->Close();
                 reply_err("يتطلب طباعة PDF بالخصائص تحديث Microsoft Edge WebView2.");
                 return S_OK;
@@ -795,7 +775,7 @@ void print_pdf_offscreen_webview(AppState& state,
       }).Get());
 }
 
-void trigger_background_update_check(const std::shared_ptr<AppState>& state, const std::string& rpc_id = "");
+void trigger_background_update_check(AppState* state, const std::string& rpc_id = "");
 
 clienix::JsonValue dispatch_bg_rpc(AppState& state,
                                    const std::string& method,
@@ -826,7 +806,7 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
           need_check = true;
         }
       }
-      if (need_check) trigger_background_update_check(state.self_weak.lock());
+      if (need_check) trigger_background_update_check(&state);
     }
     return res;
   }
@@ -919,9 +899,9 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
   if (method == "list_printers") return list_printers_json();
   if (method == "get_document_preview") {
     int64_t doc_id = p.get("doc_id").as_int(0);
-    std::string abs = state.db.resolve_doc_abs_path(doc_id, actor);
+    std::string abs = state.db.resolve_doc_abs_path(doc_id);
     if (abs.empty()) {
-      return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر تحديد مسار المستند أو ليست لديك صلاحية الوصول."}});
+      return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر تحديد مسار المستند."}});
     }
     fs::path fp = path_from_utf8(abs);
     std::error_code ec;
@@ -940,13 +920,10 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
     else if (ext == ".webp") { kind = "image"; mime = "image/webp"; }
     else if (ext == ".svg") { kind = "image"; mime = "image/svg+xml"; }
     else if (ext == ".pdf") { kind = "pdf"; mime = "application/pdf"; }
-    else if (ext == ".xlsx") { kind = "table"; mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"; }
-    else if (ext == ".xlsm") { kind = "table"; mime = "application/vnd.ms-excel.sheet.macroEnabled.12"; }
-    else if (ext == ".xlsb") { kind = "table"; mime = "application/vnd.ms-excel.sheet.binary.macroEnabled.12"; }
-    else if (ext == ".xls") { kind = "table"; mime = "application/vnd.ms-excel"; }
-    else if (ext == ".csv") { kind = "table"; mime = "text/csv;charset=utf-8"; }
+    else if (ext == ".xlsx") { kind = "xlsx"; mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"; }
+    else if (ext == ".xls") { kind = "xlsx"; mime = "application/vnd.ms-excel"; }
     else if (ext == ".docx") { kind = "docx"; mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"; }
-    else if (ext == ".txt" || ext == ".log" || ext == ".json" || ext == ".xml") {
+    else if (ext == ".txt" || ext == ".csv" || ext == ".log" || ext == ".json" || ext == ".xml") {
       kind = "text";
       mime = "text/plain;charset=utf-8";
     }
@@ -980,40 +957,42 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
       if (!read_file_bytes(bytes)) {
         return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة ملف Word."}});
       }
+      // Raw bytes are rendered in the UI (docx-preview) with the original layout;
+      // the extracted plain text stays as a fallback if rendering fails.
       out["data_b64"] = encode_base64_bytes(bytes);
       std::string txt, docx_err;
-      if (xlsx_compat::parse_docx_preview_text(bytes, txt, docx_err) && !txt.empty()) {
+      if (xlsx_compat::parse_docx_preview_text(bytes, txt, docx_err)) {
         out["text"] = txt;
       }
       return out;
     }
 
-    if (kind == "table") {
+    if (ext == ".xlsx" || ext == ".xls") {
       if (sz > 15ULL * 1024ULL * 1024ULL) {
         out["kind"] = "external";
-        out["note"] = "ملف الجدول كبير جدًا للمعاينة المباشرة.";
+        out["note"] = "ملف Excel كبير جدًا للمعاينة المباشرة.";
         return out;
       }
       std::vector<uint8_t> bytes;
       if (!read_file_bytes(bytes)) {
-        return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة ملف الجدول."}});
+        return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة ملف Excel."}});
       }
+      // Raw bytes are rendered in the UI (SheetJS); the simple row dump below is the fallback.
       out["data_b64"] = encode_base64_bytes(bytes);
-      if (ext == ".xlsx") {
-        std::vector<std::vector<std::string>> rows;
-        std::string xerr;
-        if (xlsx_compat::parse_xlsx_bytes(bytes, rows, xerr)) {
-          JsonValue arr = JsonValue::array();
-          const size_t cap = std::min<size_t>(rows.size(), 500);
-          for (size_t ri = 0; ri < cap; ++ri) {
-            JsonValue rarr = JsonValue::array();
-            for (const auto& cell : rows[ri]) rarr.as_array_mut().push_back(JsonValue(cell));
-            arr.as_array_mut().push_back(std::move(rarr));
-          }
-          out["rows"] = arr;
-          out["total_rows"] = static_cast<int64_t>(rows.size());
-        }
+      std::vector<std::vector<std::string>> rows;
+      std::string xerr;
+      if (ext == ".xls" || !xlsx_compat::parse_xlsx_bytes(bytes, rows, xerr)) {
+        return out;
       }
+      JsonValue arr = JsonValue::array();
+      const size_t cap = std::min<size_t>(rows.size(), 500);
+      for (size_t ri = 0; ri < cap; ++ri) {
+        JsonValue rarr = JsonValue::array();
+        for (const auto& cell : rows[ri]) rarr.as_array_mut().push_back(JsonValue(cell));
+        arr.as_array_mut().push_back(std::move(rarr));
+      }
+      out["rows"] = arr;
+      out["total_rows"] = static_cast<int64_t>(rows.size());
       return out;
     }
 
@@ -1027,6 +1006,7 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
       if (!read_file_bytes(bytes)) {
         return JsonValue(JsonObject{{"ok", false}, {"error", "تعذر قراءة الملف."}});
       }
+      out["text"] = std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
       out["data_b64"] = encode_base64_bytes(bytes);
       return out;
     }
@@ -1055,7 +1035,7 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
   if (method == "add_client_report") return state.db.add_client_report(p.get("client_id").as_int(), p, actor);
   if (method == "update_client_report") return state.db.update_client_report(p.get("report_id").as_int(), p, actor);
   if (method == "delete_client_report") return state.db.delete_client_report(p.get("report_id").as_int(), actor);
-  if (method == "list_reminders") return state.db.list_reminders(p.get("client_id").as_int(), actor);
+  if (method == "list_reminders") return state.db.list_reminders(p.get("client_id").as_int());
   if (method == "list_upcoming_reminders") return state.db.list_upcoming_reminders(actor);
   if (method == "add_reminder") return state.db.add_reminder(p.get("client_id").as_int(), p.get("title").as_string(), p.get("due_date").as_string(), actor);
   if (method == "toggle_reminder") return state.db.toggle_reminder(p.get("reminder_id").as_int(), p.get("done").as_bool(), actor);
@@ -1095,26 +1075,23 @@ clienix::JsonValue dispatch_bg_rpc(AppState& state,
   return JsonValue(JsonObject{{"ok", false}, {"error", "أمر غير معروف."}});
 }
 
-void trigger_background_update_check(const std::shared_ptr<AppState>& state, const std::string& rpc_id) {
+void trigger_background_update_check(AppState* state, const std::string& rpc_id) {
   if (!state || state->shutting_down.load()) return;
   {
     std::lock_guard<std::mutex> lk(state->update_mu);
     if (rpc_id.empty() && state->update_check_in_flight) return;
     if (rpc_id.empty()) state->update_check_in_flight = true;
   }
-  std::weak_ptr<AppState> weak_state = state;
-  std::thread([weak_state, rpc_id]() {
+  std::thread([state, rpc_id]() {
     auto info = clienix::updater::check_online_release();
-    auto st = weak_state.lock();
-    if (!st || st->shutting_down.load()) return;
     clienix::JsonValue safe = clienix::updater::release_info_to_safe_ui_json(info);
     {
-      std::lock_guard<std::mutex> lk(st->update_mu);
+      std::lock_guard<std::mutex> lk(state->update_mu);
       if (info.ok) {
-        st->cached_update_json = safe;
-        st->has_cached_update = true;
+        state->cached_update_json = safe;
+        state->has_cached_update = true;
       }
-      if (rpc_id.empty()) st->update_check_in_flight = false;
+      if (rpc_id.empty()) state->update_check_in_flight = false;
     }
     clienix::JsonValue msg = clienix::JsonValue::object();
     if (rpc_id.empty()) {
@@ -1124,24 +1101,20 @@ void trigger_background_update_check(const std::shared_ptr<AppState>& state, con
       msg["id"] = rpc_id;
       msg["result"] = safe;
     }
-    st->post_json_async(msg);
+    state->post_json_async(msg);
   }).detach();
 }
 
-void trigger_background_update_install(const std::shared_ptr<AppState>& state, const std::string& rpc_id) {
-  if (!state || state->shutting_down.load()) return;
+void trigger_background_update_install(AppState* state, const std::string& rpc_id) {
   std::string install_dir = state->db.app_dir();
-  std::weak_ptr<AppState> weak_state = state;
-  std::thread([weak_state, rpc_id, install_dir]() {
+  std::thread([state, rpc_id, install_dir]() {
     std::string err;
     bool started = clienix::updater::download_and_run_silent_installer(install_dir, err);
-    auto st = weak_state.lock();
-    if (!st || st->shutting_down.load()) return;
-    if (started) st->force_quit.store(true);
+    if (started && state) state->force_quit.store(true);
     clienix::JsonValue msg = clienix::JsonValue::object();
     msg["id"] = rpc_id;
     msg["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", started}, {"error", err}, {"restarting", started}});
-    st->post_json_async(msg, started ? 1 : 0);
+    state->post_json_async(msg, started ? 1 : 0);
   }).detach();
 }
 
@@ -1316,14 +1289,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
           state->db.run_auto_backup_if_due(false, actor.empty() ? "system" : actor);
         });
       } else if (wParam == TIMER_UPDATE_CHECK && state) {
-        trigger_background_update_check(state->self_weak.lock());
+        trigger_background_update_check(state);
       }
       return 0;
     case WM_DESTROY: {
       KillTimer(hwnd, TIMER_STARTUP_BACKUP);
       KillTimer(hwnd, TIMER_AUTOBACKUP);
       KillTimer(hwnd, TIMER_UPDATE_CHECK);
-      SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
       if (state) {
         state->remove_tray_icon();
         state->stop_bg();
@@ -1331,10 +1303,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
         if (!actor.empty()) {
           state->db.update_user_presence(actor, false);
         }
-        state->webview.Reset();
-        state->controller.Reset();
-        state->webview_env.Reset();
-        state->hwnd = nullptr;
       }
       PostQuitMessage(0);
       return 0;
@@ -1365,9 +1333,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
   HBRUSH bg_brush = nullptr;
   try {
-    auto state_ptr = std::make_shared<AppState>();
-    AppState& state = *state_ptr;
-    state.self_weak = state_ptr;
+    AppState state;
     std::string app_dir = get_exe_dir_utf8();
     fs::path app_dir_w = path_from_utf8(app_dir);
     fs::path ui_dir_w = app_dir_w / L"ui";
@@ -1575,11 +1541,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     clienix::JsonValue p = req.get("params");
 
                     if (method == "check_updates") {
-                      trigger_background_update_check(state.self_weak.lock(), id);
+                      trigger_background_update_check(&state, id);
                       return S_OK;
                     }
                     if (method == "install_update") {
-                      trigger_background_update_install(state.self_weak.lock(), id);
+                      trigger_background_update_install(&state, id);
                       return S_OK;
                     }
 
@@ -1598,7 +1564,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                           if (state.has_cached_update) out["update_info"] = state.cached_update_json;
                           else need_check = true;
                         }
-                        if (need_check) trigger_background_update_check(state.self_weak.lock());
+                        if (need_check) trigger_background_update_check(&state);
                         clienix::JsonValue reply = clienix::JsonValue::object();
                         reply["id"] = id;
                         reply["result"] = out;
@@ -1711,13 +1677,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                       std::string duplex = p.get("duplex").as_string("simplex");
                       std::string orientation = p.get("orientation").as_string("portrait");
                       std::string paper_size = p.get("paper_size").as_string("a4");
-                      std::string page_ranges = p.get("page_ranges").as_string();
-                      std::string actor = state.get_active_user();
-                      std::string stamp_text = build_mandatory_print_stamp_utf8(actor);
-                      state.enqueue_bg([&state, id, method, doc_id, printer, duplex, orientation, paper_size, stamp_text, page_ranges, actor]() {
-                        std::string abs = state.db.resolve_doc_abs_path(doc_id, actor);
+                      std::string stamp_text = build_mandatory_print_stamp_utf8(state.get_active_user());
+                      state.enqueue_bg([&state, id, method, doc_id, printer, duplex, orientation, paper_size, stamp_text]() {
+                        std::string abs = state.db.resolve_doc_abs_path(doc_id);
                         if (state.shutting_down.load() || !state.hwnd) return;
-                        auto* op = new PendingShellOp{id, method, std::move(abs), printer, duplex, orientation, paper_size, stamp_text, page_ranges};
+                        auto* op = new PendingShellOp{id, method, std::move(abs), printer, duplex, orientation, paper_size, stamp_text};
                         if (!PostMessageW(state.hwnd, WM_CLIENIX_SHELL_OP, 0, reinterpret_cast<LPARAM>(op))) {
                           delete op;
                         }
@@ -1774,9 +1738,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                               if (dm->dmDuplex == DMDUP_VERTICAL) out_dup = "duplex_long";
                               else if (dm->dmDuplex == DMDUP_HORIZONTAL) out_dup = "duplex_short";
                               std::string out_ori = (dm->dmOrientation == DMORIENT_LANDSCAPE) ? "landscape" : "portrait";
-                              std::string out_pap = "a4";
-                              if (dm->dmPaperSize == DMPAPER_LETTER) out_pap = "letter";
-                              else if (dm->dmPaperSize == DMPAPER_A5) out_pap = "a5";
+                              std::string out_pap = (dm->dmPaperSize == DMPAPER_LETTER) ? "letter" : "a4";
                               res["ok"] = true;
                               res["accepted"] = true;
                               res["printer"] = printer;
@@ -1802,11 +1764,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                       std::string duplex = p.get("duplex").as_string("simplex");
                       std::string orientation = p.get("orientation").as_string("portrait");
                       std::string paper_size = p.get("paper_size").as_string("a4");
-                      std::string page_ranges = p.get("page_ranges").as_string();
                       ComPtr<ICoreWebView2_16> wv16;
                       ComPtr<ICoreWebView2PrintSettings> psettings;
                       if (FAILED(state.webview.As(&wv16)) || !wv16 ||
-                          !configure_wv2_print_settings(state, printer, duplex, orientation, paper_size, page_ranges, "", psettings)) {
+                          !configure_wv2_print_settings(state, printer, duplex, orientation, paper_size, "", psettings)) {
                         clienix::JsonValue reply = clienix::JsonValue::object();
                         reply["id"] = id;
                         reply["result"] = clienix::JsonValue(clienix::JsonObject{{"ok", false}, {"fallback_window_print", true}});
@@ -1954,9 +1915,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
     state.remove_tray_icon();
     state.stop_bg();
-    state.webview.Reset();
-    state.controller.Reset();
-    state.webview_env.Reset();
     state.db.shutdown();
     if (bg_brush) DeleteObject(bg_brush);
     if (single_inst_mutex) CloseHandle(single_inst_mutex);

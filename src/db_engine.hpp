@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -117,7 +118,7 @@ public:
   JsonValue move_document(int64_t doc_id, int64_t target_folder_id, const std::string& actor_username);
   JsonValue delete_document(int64_t doc_id, const std::string& actor_username);
   JsonValue search_documents(const std::string& query, const std::string& actor_username);
-  std::string resolve_doc_abs_path(int64_t doc_id, const std::string& actor_username = "");
+  std::string resolve_doc_abs_path(int64_t doc_id);
 
   int purge_expired_trash();
   JsonValue list_trash(const std::string& actor_username);
@@ -132,7 +133,7 @@ public:
   JsonValue add_client_report(int64_t client_id, const JsonValue& payload, const std::string& actor_username);
   JsonValue update_client_report(int64_t report_id, const JsonValue& payload, const std::string& actor_username);
   JsonValue delete_client_report(int64_t report_id, const std::string& actor_username);
-  JsonValue list_reminders(int64_t client_id, const std::string& actor_username = "");
+  JsonValue list_reminders(int64_t client_id);
   JsonValue list_upcoming_reminders(const std::string& actor_username = "");
   JsonValue add_reminder(int64_t client_id, const std::string& title, const std::string& due_date, const std::string& actor_username);
   JsonValue toggle_reminder(int64_t reminder_id, bool done, const std::string& actor_username);
@@ -162,6 +163,9 @@ public:
   std::string archive_dir() const { return archive_dir_; }
 
 private:
+  // File-level (main/sub file) restrictions for users limited to selected clients.
+  std::set<int64_t> denied_file_ids(const std::string& actor_username);
+  std::set<int64_t> denied_folder_ids(const std::string& actor_username);
   struct Impl;
   std::unique_ptr<Impl> impl_;
   mutable std::recursive_mutex mu_;
@@ -190,12 +194,6 @@ private:
   bool begin_tx();
   void commit_tx();
   void rollback_tx();
-
-  bool can_user_access_client(const std::string& actor_username, int64_t client_id);
-  std::vector<int64_t> get_allowed_file_ids_for_client(const std::string& actor_username, int64_t client_id, bool& is_file_restricted_out);
-  bool can_user_access_file(const std::string& actor_username, int64_t client_id, int64_t file_id);
-  bool can_user_access_folder(const std::string& actor_username, int64_t folder_id);
-  bool can_user_access_document(const std::string& actor_username, int64_t doc_id);
 
   bool exec_sql(const std::string& sql, const std::vector<DbParam>& params = {}, std::string* err = nullptr);
   int64_t insert_returning_id(const std::string& sql, const std::vector<DbParam>& params = {}, std::string* err = nullptr);
