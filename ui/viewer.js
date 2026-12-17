@@ -63,13 +63,50 @@
   function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
 
   // ---------------------------------------------------------------- PDF
-  async function loadPdf(container, prev) {
+  // Returns JPEG data URLs for pages from..to (1-based, inclusive).
+  async function pdfPrintImages(pdf, total, { from = 1, to = total, targetPxW = 1600, onProgress = null } = {}) {
+    const a = Math.max(1, Math.min(total, Math.floor(from)));
+    const b = Math.max(a, Math.min(total, Math.floor(to)));
+    const urls = [];
+    for (let n = a; n <= b; n += 1) {
+      const page = await pdf.getPage(n);
+      const base = page.getViewport({ scale: 1 });
+      const scale = Math.min(4, Math.max(0.5, targetPxW / base.width));
+      const vp = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.floor(vp.width);
+      canvas.height = Math.floor(vp.height);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      urls.push(canvas.toDataURL('image/jpeg', 0.92));
+      canvas.width = 0; canvas.height = 0;
+      if (onProgress) onProgress(n - a + 1, b - a + 1);
+    }
+    return urls;
+  }
+
+  async function loadPdf(container, prev, opts = {}) {
     const pdfjsLib = await ensurePdfLib();
     const pdf = await pdfjsLib.getDocument({
       data: b64ToBytes(prev.data_b64),
       standardFontDataUrl: 'vendor/pdfjs/standard_fonts/',
     }).promise;
     const total = pdf.numPages;
+    if (opts.headless) {
+      // The caller draws its own page sheets (print preview): only the document is needed here.
+      const fp = await pdf.getPage(1);
+      const vp0 = fp.getViewport({ scale: 1 });
+      return {
+        kind: 'pdf',
+        pageBased: true,
+        pageCount: total,
+        supportsRange: true,
+        firstPageSize: { width: vp0.width, height: vp0.height },
+        getPrintImages: (o) => pdfPrintImages(pdf, total, o),
+      };
+    }
     clearEl(container);
     container.classList.add('clx-vw-pdf');
 
@@ -132,29 +169,7 @@
       pageBased: true,
       pageCount: total,
       supportsRange: true,
-      // Returns JPEG data URLs for pages from..to (1-based, inclusive).
-      async getPrintImages({ from = 1, to = total, targetPxW = 1600, onProgress = null } = {}) {
-        const a = Math.max(1, Math.min(total, Math.floor(from)));
-        const b = Math.max(a, Math.min(total, Math.floor(to)));
-        const urls = [];
-        for (let n = a; n <= b; n += 1) {
-          const page = await pdf.getPage(n);
-          const base = page.getViewport({ scale: 1 });
-          const scale = Math.min(4, Math.max(0.5, targetPxW / base.width));
-          const vp = page.getViewport({ scale });
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.floor(vp.width);
-          canvas.height = Math.floor(vp.height);
-          const ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          await page.render({ canvasContext: ctx, viewport: vp }).promise;
-          urls.push(canvas.toDataURL('image/jpeg', 0.92));
-          canvas.width = 0; canvas.height = 0;
-          if (onProgress) onProgress(n - a + 1, b - a + 1);
-        }
-        return urls;
-      },
+      getPrintImages: (o) => pdfPrintImages(pdf, total, o),
     };
   }
 
@@ -181,8 +196,24 @@
     };
   }
 
-  function loadImage(container, prev) {
+  async function loadImage(container, prev, opts = {}) {
     const src = `data:${prev.mime || 'image/png'};base64,${prev.data_b64 || ''}`;
+    if (opts.headless) {
+      const size = await new Promise((resolve) => {
+        const probe = new Image();
+        probe.onload = () => resolve({ width: probe.naturalWidth, height: probe.naturalHeight });
+        probe.onerror = () => resolve(null);
+        probe.src = src;
+      });
+      return {
+        kind: 'image',
+        pageBased: true,
+        pageCount: 1,
+        supportsRange: false,
+        firstPageSize: size,
+        async getPrintImages() { return [src]; },
+      };
+    }
     clearEl(container);
     const img = document.createElement('img');
     img.className = 'clx-print-img-preview';
@@ -199,10 +230,10 @@
   }
 
   // Returns a controller or null when the type is not shown inside the app.
-  async function render(container, prev) {
+  async function render(container, prev, opts = {}) {
     const kind = prev && prev.kind;
-    if (kind === 'pdf' && prev.data_b64) return loadPdf(container, prev);
-    if (kind === 'image') return loadImage(container, prev);
+    if (kind === 'pdf' && prev.data_b64) return loadPdf(container, prev, opts);
+    if (kind === 'image') return loadImage(container, prev, opts);
     if (kind === 'text') return loadText(container, prev);
     return null;
   }

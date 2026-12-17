@@ -1123,6 +1123,7 @@
       let viewerCtl = null;
       let viewerReady = Promise.resolve();
       let hasViewer = false;
+      let pagePrev = false;
       let printableInnerHtml = '';
       if (htmlBuilder) {
         printableInnerHtml = htmlBuilder();
@@ -1142,7 +1143,9 @@
           viewerReady = (async () => {
             try {
               if (!window.ClxViewer) throw new Error('وحدة العرض غير متاحة.');
-              viewerCtl = await window.ClxViewer.render(host, previewRes);
+              viewerCtl = await window.ClxViewer.render(host, previewRes, {
+                headless: previewRes.kind === 'pdf' || previewRes.kind === 'image',
+              });
               if (!viewerCtl) {
                 host.innerHTML = '<div class="clx-error-banner">لا يمكن عرض هذا النوع داخل البرنامج، استخدم «فتح بالبرنامج الخارجي».</div>';
                 return;
@@ -1159,6 +1162,14 @@
                 document.getElementById('pp-range-radios').classList.add('hidden');
                 document.getElementById('pp-range-note').classList.remove('hidden');
               }
+              if (viewerCtl.pageBased) {
+                // Documents fill the page: no extra margins, and the page follows the document's own orientation.
+                pagePrev = true;
+                marginSel.value = 'none';
+                const sz = viewerCtl.firstPageSize;
+                if (sz && sz.width && sz.height) orientSel.value = sz.width > sz.height ? 'landscape' : 'portrait';
+                syncPreviewLayout();
+              }
             } catch (e) {
               host.innerHTML = `<div class="clx-error-banner">${escapeHtml((e && e.message) || 'تعذر عرض المستند.')}</div>`;
             }
@@ -1173,12 +1184,86 @@
         }
       }
 
+      // ---- Live print preview for PDF pages / images: the sheets below follow the side panel exactly
+      // (paper size, orientation, margins, scale, page range) and are the same layout that gets printed.
+      const MM_PX = 96 / 25.4;
+      function pageGeometry() {
+        const dims = { A4: [210, 297], A5: [148, 210], Letter: [215.9, 279.4] }[paperSel.value] || [210, 297];
+        let [pw, ph] = dims;
+        if (orientSel.value === 'landscape') [pw, ph] = [ph, pw];
+        const mg = marginSel.value;
+        const m = mg === 'none' ? [4, 4, 10, 4] : (mg === 'narrow' ? [7, 7, 11, 7] : [11, 10, 14, 10]); // top,right,bottom,left (mm)
+        const scale = Number(scaleSel.value || 1);
+        const boxW = Math.max(20, pw - m[1] - m[3]);
+        const boxH = Math.max(20, ph - m[0] - m[2] - 1.5); // slack so rounding never creates an extra page
+        return { pw, ph, m, fitW: boxW * scale, fitH: boxH * scale };
+      }
+      const sheetCss = (g) => `width:${g.pw}mm;height:${g.ph}mm;padding:${g.m[0]}mm ${g.m[1]}mm ${g.m[2]}mm ${g.m[3]}mm;`;
+      const fitCss = (g) => `width:${g.fitW.toFixed(1)}mm;height:${g.fitH.toFixed(1)}mm;`;
+
+      const previewImgCache = new Map();
+      let previewIo = null;
+      let previewChain = Promise.resolve();
+      let previewRenderTimer = null;
+
+      function renderSheetPreview() {
+        const host = document.getElementById('pp-viewer');
+        if (!host || !viewerCtl || !viewerCtl.pageBased) return;
+        let range;
+        try { range = readPrintRange(); } catch (e) { range = { from: 1, to: viewerCtl.pageCount }; }
+        const g = pageGeometry();
+        const availW = Math.max(300, (host.clientWidth || 800) - 12);
+        const zoom = Math.max(0.3, Math.min(1.5, availW / (g.pw * MM_PX)));
+        const stamp = escapeHtml(formatPrintStampText(new Date()));
+        let html = '';
+        for (let n = range.from; n <= range.to; n += 1) {
+          const cached = previewImgCache.get(n);
+          html += `<div class="clx-prev-sheet" data-page="${n}" style="${sheetCss(g)}">
+            <div class="clx-fit" style="${fitCss(g)}">${cached ? `<img src="${cached}" alt="" />` : '<span class="clx-prev-loading">جارٍ تحميل الصفحة...</span>'}</div>
+            <div class="clx-fullpage-stamp">${stamp}</div>
+            ${viewerCtl.pageCount > 1 ? `<span class="clx-vw-page-no">صفحة ${n} / ${viewerCtl.pageCount}</span>` : ''}
+          </div>`;
+        }
+        host.innerHTML = `<div class="clx-sheetprev" style="zoom:${zoom.toFixed(3)}">${html}</div>`;
+
+        if (previewIo) previewIo.disconnect();
+        const loadSheet = (el) => {
+          const n = Number(el.getAttribute('data-page'));
+          previewChain = previewChain.then(async () => {
+            if (!document.body.contains(el) || previewImgCache.has(n)) return;
+            try {
+              const urls = await viewerCtl.getPrintImages({ from: n, to: n, targetPxW: 1300 });
+              previewImgCache.set(n, urls[0]);
+              const fit = el.querySelector('.clx-fit');
+              if (fit && document.body.contains(el)) fit.innerHTML = `<img src="${urls[0]}" alt="" />`;
+            } catch (e) {
+              const fit = el.querySelector('.clx-fit');
+              if (fit) fit.innerHTML = '<span class="clx-prev-loading">تعذر عرض الصفحة.</span>';
+            }
+          });
+        };
+        if ('IntersectionObserver' in window) {
+          previewIo = new IntersectionObserver((entries) => {
+            entries.forEach((en) => {
+              if (!en.isIntersecting) return;
+              previewIo.unobserve(en.target);
+              loadSheet(en.target);
+            });
+          }, { rootMargin: '600px 0px' });
+          host.querySelectorAll('.clx-prev-sheet').forEach((el) => { if (!el.querySelector('img')) previewIo.observe(el); });
+        } else {
+          host.querySelectorAll('.clx-prev-sheet').forEach((el) => { if (!el.querySelector('img')) loadSheet(el); });
+        }
+      }
+
       const syncPreviewLayout = () => {
         const orient = orientSel.value;
         const margin = marginSel.value;
         const scale = Number(scaleSel.value || 1);
-        sheetEl.className = `clx-print-paper orient-${orient} ${margin === 'narrow' ? 'margin-narrow' : (margin === 'none' ? 'margin-none' : '')}${hasViewer ? ' has-viewer' : ''}`;
-        sheetEl.style.transform = scale === 1 ? 'none' : `scale(${scale})`;
+        sheetEl.className = `clx-print-paper orient-${orient} ${margin === 'narrow' ? 'margin-narrow' : (margin === 'none' ? 'margin-none' : '')}${hasViewer ? ' has-viewer' : ''}${pagePrev ? ' pageprev' : ''}`;
+        // For page based documents the scale is part of the sheet layout itself (see pageGeometry).
+        sheetEl.style.transform = (scale === 1 || pagePrev) ? 'none' : `scale(${scale})`;
+        if (pagePrev) renderSheetPreview();
       };
       paperSel.onchange = syncPreviewLayout;
       orientSel.onchange = syncPreviewLayout;
@@ -1215,12 +1300,20 @@
       const rangeBoxEl = document.getElementById('pp-range-box');
       const fromInp = document.getElementById('pp-from');
       const toInp = document.getElementById('pp-to');
+      const schedulePreviewRender = () => {
+        if (!pagePrev) return;
+        clearTimeout(previewRenderTimer);
+        previewRenderTimer = setTimeout(renderSheetPreview, 250);
+      };
       document.querySelectorAll('input[name="pp-range"]').forEach((r) => {
         r.onchange = () => {
           const custom = document.getElementById('pp-range-custom').checked;
           rangeBoxEl.classList.toggle('hidden', !custom);
+          schedulePreviewRender();
         };
       });
+      fromInp.oninput = schedulePreviewRender;
+      toInp.oninput = schedulePreviewRender;
       const isCustomRange = () => Boolean(viewerCtl && viewerCtl.supportsRange && document.getElementById('pp-range-custom').checked);
 
       // Returns { from, to } (1-based, inclusive) or throws an Error with an Arabic message.
@@ -1243,19 +1336,10 @@
       const isPageBasedPrint = () => Boolean(hasViewer && viewerCtl && viewerCtl.pageBased);
 
       const buildFullPageHtml = (urls) => {
-        const paper = paperSel.value;
-        const orient = orientSel.value;
-        const margin = marginSel.value;
-        const scale = Number(scaleSel.value || 1);
-        const dims = { A4: [210, 297], A5: [148, 210], Letter: [215.9, 279.4] }[paper] || [210, 297];
-        let [pw, ph] = dims;
-        if (orient === 'landscape') [pw, ph] = [ph, pw];
-        const m = margin === 'none' ? [4, 4, 15, 4] : (margin === 'narrow' ? [7, 7, 15, 7] : [11, 10, 15, 10]); // top,right,bottom,left (mm)
-        const boxW = Math.max(20, pw - m[1] - m[3]);
-        const boxH = Math.max(20, ph - m[0] - m[2] - 1.5);
-        const pageH = (ph - 1.5).toFixed(1); // small slack so rounding never creates an extra page
+        const g = pageGeometry();
+        const pageH = (g.ph - 1.5).toFixed(1); // small slack so rounding never creates an extra page
         const stampHtml = `<div class="clx-fullpage-stamp">${escapeHtml(formatPrintStampText(new Date()))}</div>`;
-        return urls.map((u, i) => `<div class="clx-fullpage" style="width:${pw}mm;height:${pageH}mm;padding:${m[0]}mm ${m[1]}mm ${m[2]}mm ${m[3]}mm;${i === urls.length - 1 ? 'break-after:auto;page-break-after:auto;' : ''}"><img src="${u}" style="max-width:${(boxW * scale).toFixed(1)}mm;max-height:${(boxH * scale).toFixed(1)}mm;" alt="" />${stampHtml}</div>`).join('');
+        return urls.map((u, i) => `<div class="clx-fullpage" style="width:${g.pw}mm;height:${pageH}mm;padding:${g.m[0]}mm ${g.m[1]}mm ${g.m[2]}mm ${g.m[3]}mm;${i === urls.length - 1 ? 'break-after:auto;page-break-after:auto;' : ''}"><div class="clx-fit" style="${fitCss(g)}"><img src="${u}" alt="" /></div>${stampHtml}</div>`).join('');
       };
 
       const buildPrintableHtml = async () => {

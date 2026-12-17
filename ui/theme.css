@@ -1982,3 +1982,28 @@ button, input, select, textarea {
   position: absolute; bottom: 6mm; left: 8mm; direction: rtl; text-align: left;
   font-size: 9px; font-weight: 600; line-height: 1.3; color: #334155;
 }
+
+/* ===== Live print preview sheets (PDF pages / images) ===== */
+.clx-print-paper.has-viewer.pageprev {
+  background: transparent;
+  box-shadow: none;
+  padding: 6px 4px 20px;
+  max-width: 100%;
+}
+.clx-print-paper.pageprev .clx-print-paper-stamp { display: none; }
+.clx-sheetprev { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.clx-prev-sheet {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex: 0 0 auto;
+  background: #ffffff;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.35);
+}
+.clx-fit { display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+.clx-fit img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.clx-prev-loading { color: #94a3b8; font-size: 12px; }
+.clx-prev-sheet .clx-vw-page-no { top: 3mm; left: 4mm; }
