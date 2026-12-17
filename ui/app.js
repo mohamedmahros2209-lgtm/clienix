@@ -3012,16 +3012,23 @@
   // Share a document or a report with the client.
   // WhatsApp / Gmail cannot receive an attachment from another program, so the file itself is copied
   // to the clipboard (like Explorer "Copy") and the chat / compose window is opened: Ctrl+V adds it.
-  function openShareModal({ client, doc = null, report = null, def = null }) {
-    const itemTitle = doc ? (doc.doc_title || 'مستند') : ((report && (report.report_title || (def && def.label))) || 'تقرير');
+  function openShareModal({ client, doc = null, report = null, def = null, reports = null, numbers = null, totalCount = null }) {
+    const reportList = reports && reports.length ? reports : (report ? [report] : []);
+    const multi = reportList.length > 1;
+    const itemTitle = doc
+      ? (doc.doc_title || 'مستند')
+      : (multi
+        ? `${(def && def.label) || 'تقارير'} - ${client.client_name} (${reportList.length} تقارير)`
+        : ((reportList[0] && (reportList[0].report_title || (def && def.label))) || 'تقرير'));
     const wa = normalizeWhatsAppNumber(client.whatsapp_number);
     const mail = String(client.contact_email || '').trim();
     const waOk = wa.length >= 8;
     const mailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail);
     const senderEmail = (state.user && state.user.email) ? String(state.user.email).trim() : '';
-    openModal(`مشاركة ${doc ? 'المستند' : 'التقرير'} مع العميل`, `
+    const kindLabel = doc ? 'المستند' : (multi ? 'التقارير' : 'التقرير');
+    openModal(`مشاركة ${kindLabel} مع العميل`, `
       <div class="clx-share-box">
-        <div class="clx-share-client"><strong>${escapeHtml(client.client_name)}</strong><span>${doc ? 'المستند' : 'التقرير'}: ${escapeHtml(itemTitle)}</span></div>
+        <div class="clx-share-client"><strong>${escapeHtml(client.client_name)}</strong><span>${kindLabel}: ${escapeHtml(itemTitle)}</span>${multi ? '<span>هتتبعت كلها في ملف PDF واحد.</span>' : ''}</div>
         <div class="clx-share-options">
           <button type="button" class="clx-share-opt" id="share-wa-btn" ${waOk ? '' : 'disabled'}>
             <strong>واتساب</strong>
@@ -3039,7 +3046,7 @@
       const allBtns = Array.from(document.querySelectorAll('.clx-share-opt, #share-mailto-btn'));
       const prepareFile = async () => {
         if (doc) return callBackend('copy_document_to_clipboard', { doc_id: Number(doc.id) });
-        const html = buildReportsPrintableHtml(client, def, [report]);
+        const html = buildReportsPrintableHtml(client, def, reportList, numbers, totalCount);
         applyDynamicPrintPageStyle({ paperSize: 'A4', orientation: 'portrait', margin: 'normal' });
         const sheet = document.getElementById('clx-pdf-export-sheet');
         sheet.classList.remove('clx-fullpage-mode');
@@ -3878,6 +3885,7 @@
           <div class="clx-toolbar-group">
             ${reports.length > 0 ? '<button type="button" class="clx-btn clx-btn-primary" id="print-all-reports-btn">طباعة كل التقارير</button>' : ''}
             ${reports.length > 0 ? '<button type="button" class="clx-btn clx-btn-emerald" id="print-selected-reports-btn" disabled>طباعة المحدد (0)</button>' : ''}
+            ${reports.length > 1 ? '<button type="button" class="clx-btn clx-btn-secondary hidden" id="share-selected-reports-btn" title="مشاركة التقارير المحددة مع العميل"><span class="clx-ico"><svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg></span><span id="share-selected-label">مشاركة المحدد (0)</span></button>' : ''}
             <button type="button" class="clx-btn clx-btn-secondary" id="cat-back-reports">رجوع لأقسام التقارير</button>
             <button type="button" class="clx-btn clx-btn-secondary" id="cat-back-client">رجوع لملف العميل</button>
           </div>
@@ -3957,6 +3965,7 @@
     }
 
     const printSelBtn = document.getElementById('print-selected-reports-btn');
+    const shareSelBtn = document.getElementById('share-selected-reports-btn');
     const selAllChk = document.getElementById('cr-sel-all');
     const selChks = () => Array.from(document.querySelectorAll('.cr-sel-chk'));
     const syncReportSelection = () => {
@@ -3964,6 +3973,12 @@
       if (printSelBtn) {
         printSelBtn.disabled = n === 0;
         printSelBtn.textContent = `طباعة المحدد (${n})`;
+      }
+      if (shareSelBtn) {
+        // The share icon appears once more than one report is ticked (a single report has its own icon).
+        shareSelBtn.classList.toggle('hidden', n < 2);
+        const lbl = document.getElementById('share-selected-label');
+        if (lbl) lbl.textContent = `مشاركة المحدد (${n})`;
       }
       if (selAllChk) {
         const all = selChks();
@@ -3975,6 +3990,18 @@
       selAllChk.onchange = () => {
         selChks().forEach((c) => { c.checked = selAllChk.checked; });
         syncReportSelection();
+      };
+    }
+    if (shareSelBtn) {
+      shareSelBtn.onclick = () => {
+        const picked = new Set(selChks().filter((c) => c.checked).map((c) => Number(c.value)));
+        const chosen = [];
+        const numbers = [];
+        reports.forEach((rep, i) => {
+          if (picked.has(Number(rep.id))) { chosen.push(rep); numbers.push(i + 1); }
+        });
+        if (chosen.length < 2) return;
+        openShareModal({ client, def, reports: chosen, numbers, totalCount: reports.length });
       };
     }
     if (printSelBtn) {
