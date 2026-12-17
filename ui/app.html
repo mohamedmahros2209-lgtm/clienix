@@ -80,16 +80,16 @@
 
         <div id="login-error" class="clx-error-banner hidden"></div>
 
-        <form id="login-form" autocomplete="off">
+        <form id="login-form">
           <div class="clx-field">
             <label for="login-username">اسم المستخدم</label>
-            <input id="login-username" class="clx-input" type="text" autocomplete="off" placeholder="أدخل اسم المستخدم..." required />
+            <input id="login-username" class="clx-input" type="text" autocomplete="username" placeholder="أدخل اسم المستخدم..." required />
           </div>
 
           <div class="clx-field">
             <label for="login-password">كلمة المرور</label>
             <div class="clx-input-wrap">
-              <input id="login-password" class="clx-input" type="password" autocomplete="new-password" placeholder="أدخل كلمة المرور..." required />
+              <input id="login-password" class="clx-input" type="password" autocomplete="current-password" placeholder="أدخل كلمة المرور..." required />
               <button type="button" class="clx-eye-btn" id="toggle-pw-vis" title="إظهار / إخفاء كلمة المرور" aria-label="إظهار أو إخفاء كلمة المرور">
                 <span class="clx-ico"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></span>
               </button>

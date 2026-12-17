@@ -3,7 +3,9 @@
 #include "json.hpp"
 
 #include <memory>
+#include <chrono>
 #include <mutex>
+#include <unordered_map>
 #include <optional>
 #include <set>
 #include <string>
@@ -119,7 +121,6 @@ public:
   JsonValue delete_document(int64_t doc_id, const std::string& actor_username);
   JsonValue search_documents(const std::string& query, const std::string& actor_username);
   std::string resolve_doc_abs_path(int64_t doc_id);
-  bool can_actor_access_doc(int64_t doc_id, const std::string& actor_username);
 
   int purge_expired_trash();
   JsonValue list_trash(const std::string& actor_username);
@@ -163,14 +164,26 @@ public:
   std::string app_dir() const { return app_dir_; }
   std::string archive_dir() const { return archive_dir_; }
 
+  // True (and err filled) when a restricted user tries to touch a file / folder / document
+  // of a client that he has no permission on (main / sub file level).
+  void invalidate_scope_cache();
+  bool file_scope_denied(const std::string& actor_username, const std::string& method, const JsonValue& params, std::string& err);
+
 private:
   // File-level (main/sub file) restrictions for users limited to selected clients.
   std::set<int64_t> denied_file_ids(const std::string& actor_username);
   std::set<int64_t> denied_folder_ids(const std::string& actor_username);
-  bool is_client_file_restricted(int64_t client_id, const std::string& actor_username);
-  bool can_actor_access_client(int64_t client_id, const std::string& actor_username);
-  bool can_actor_access_file(int64_t client_id, int64_t file_id, const std::string& actor_username);
-  bool can_actor_access_folder(int64_t client_id, int64_t folder_id, const std::string& actor_username);
+  std::set<int64_t> compute_denied_file_ids_uncached(const std::string& actor_username);
+  std::set<int64_t> compute_denied_folder_ids_uncached(const std::set<int64_t>& denied_files);
+  // Short-lived cache so permission checks do not cost extra network round trips.
+  struct ScopeCacheEntry {
+    std::chrono::steady_clock::time_point at;
+    std::set<int64_t> denied_files;
+    std::set<int64_t> denied_folders;
+    bool folders_ready = false;
+  };
+  std::unordered_map<std::string, ScopeCacheEntry> scope_cache_;
+  std::mutex scope_cache_mu_;
   struct Impl;
   std::unique_ptr<Impl> impl_;
   mutable std::recursive_mutex mu_;

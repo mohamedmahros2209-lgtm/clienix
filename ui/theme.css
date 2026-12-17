@@ -1465,8 +1465,9 @@ button, input, select, textarea {
   }
   .clx-print-footer-stamp {
     position: fixed;
-    bottom: 3mm;
-    left: 6mm;
+    bottom: 9mm;
+    left: 8mm;
+    line-height: 1.3;
     direction: rtl;
     text-align: left;
     font-size: 9px;
@@ -1664,25 +1665,18 @@ button, input, select, textarea {
 
 /* ==================== PRINT PREVIEW MODAL ==================== */
 .clx-modal.clx-modal-xl {
-  max-width: 1180px;
+  max-width: 1120px;
   width: 96vw;
   max-height: 92vh;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-}
-
-.clx-modal.clx-modal-xl #clx-modal-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
 }
 
 .clx-print-preview-layout {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
-  gap: 14px;
-  min-height: 480px;
+  grid-template-columns: 270px minmax(0, 1fr);
+  gap: 16px;
+  min-height: 520px;
 }
 
 @media (max-width: 820px) {
@@ -1694,23 +1688,15 @@ button, input, select, textarea {
 .clx-print-controls {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 10px;
   background: var(--clx-surface-alt);
   border: 1px solid var(--clx-border);
   border-radius: 12px;
-  padding: 12px;
-  max-height: calc(92vh - 104px);
-  overflow-y: auto;
+  padding: 14px;
 }
 
 .clx-print-controls .clx-field {
-  margin-bottom: 2px;
-}
-
-.clx-print-controls .clx-select,
-.clx-print-controls .clx-input {
-  font-size: 12.5px;
-  padding: 7px 10px;
+  margin-bottom: 4px;
 }
 
 .clx-print-canvas-wrap {
@@ -1718,7 +1704,7 @@ button, input, select, textarea {
   border-radius: 12px;
   padding: 18px;
   overflow: auto;
-  max-height: calc(92vh - 104px);
+  max-height: 68vh;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1733,59 +1719,31 @@ button, input, select, textarea {
   direction: rtl;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
   border-radius: 4px;
-  padding: 12mm 10mm 16mm;
-  overflow-x: auto;
+  padding: 14mm 12mm 16mm;
   transform-origin: top center;
-  transition: max-width 0.16s ease, padding 0.16s ease;
 }
 
-.clx-print-paper.orient-portrait,
-.clx-print-paper.paper-a4.orient-portrait {
+.clx-print-paper.orient-portrait {
   max-width: 720px;
   min-height: 640px;
 }
 
-.clx-print-paper.orient-landscape,
-.clx-print-paper.paper-a4.orient-landscape {
+.clx-print-paper.orient-landscape {
   max-width: 980px;
-  min-height: 500px;
-}
-
-.clx-print-paper.paper-a5.orient-portrait {
-  max-width: 510px;
-  min-height: 460px;
-}
-
-.clx-print-paper.paper-a5.orient-landscape {
-  max-width: 720px;
-  min-height: 390px;
-}
-
-.clx-print-paper.paper-letter.orient-portrait {
-  max-width: 745px;
-  min-height: 615px;
-}
-
-.clx-print-paper.paper-letter.orient-landscape {
-  max-width: 945px;
-  min-height: 510px;
-}
-
-.clx-print-paper.margin-normal {
-  padding: 12mm 10mm 16mm;
+  min-height: 520px;
 }
 
 .clx-print-paper.margin-narrow {
-  padding: 6mm 6mm 14mm;
+  padding: 7mm 7mm 13mm;
 }
 
 .clx-print-paper.margin-none {
-  padding: 4mm 4mm 13mm;
+  padding: 4mm 4mm 12mm;
 }
 
 .clx-print-paper-stamp {
   position: absolute;
-  bottom: 4mm;
+  bottom: 5mm;
   left: 8mm;
   direction: rtl;
   text-align: left;
@@ -1815,22 +1773,15 @@ button, input, select, textarea {
 .clx-print-paper .clx-pdf-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 10.5px;
-}
-
-.clx-print-paper.paper-a5 .clx-pdf-table,
-.clx-print-paper.paper-a4.orient-portrait .clx-pdf-table {
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .clx-print-paper .clx-pdf-table th,
 .clx-print-paper .clx-pdf-table td {
   border: 1px solid #cbd5e1;
-  padding: 4px 5px;
+  padding: 5px 7px;
   text-align: right;
   color: #0b2247;
-  word-break: break-word;
-  overflow-wrap: anywhere;
 }
 
 .clx-print-paper .clx-pdf-table th {
@@ -1952,6 +1903,8 @@ button, input, select, textarea {
 
 /* ===== Document viewer (PDF / text / images) + print range ===== */
 .clx-print-paper.has-viewer {
+  max-width: 980px;
+  padding: 10px 10px 28px;
   background: #eef2f7;
 }
 .clx-vw-root { width: 100%; }
@@ -1965,25 +1918,6 @@ button, input, select, textarea {
   margin: 0 auto 12px;
   background: #ffffff;
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.28);
-  transition: opacity 0.16s ease, filter 0.16s ease;
-}
-.clx-vw-page.clx-vw-page-excluded {
-  opacity: 0.28;
-  filter: grayscale(1);
-  outline: 2px dashed #ef4444;
-}
-.clx-vw-page.clx-vw-page-excluded::after {
-  content: "مستبعدة من الطباعة";
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 3;
-  background: rgba(220, 38, 38, 0.92);
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 6px;
 }
 .clx-vw-page canvas { display: block; width: 100%; height: auto; }
 .clx-vw-page-no {
@@ -1998,6 +1932,7 @@ button, input, select, textarea {
 
 /* Exact full-page boxes used when printing PDF pages / images */
 .clx-fullpage {
+  position: relative;
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -2024,4 +1959,26 @@ button, input, select, textarea {
 .clx-report-no {
   display: inline-block; min-width: 22px; text-align: center; padding: 0 6px; margin-inline-end: 4px;
   border-radius: 999px; background: var(--clx-surface-alt, #e2e8f0); color: var(--clx-ink-muted); font-size: 12px; font-weight: 800;
+}
+
+/* Share with the client */
+.clx-share-box { display: flex; flex-direction: column; gap: 14px; min-width: min(460px, 86vw); }
+.clx-share-client { display: flex; flex-direction: column; gap: 3px; }
+.clx-share-client span { font-size: 12px; color: var(--clx-ink-muted); }
+.clx-share-options { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.clx-share-opt {
+  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 16px 10px;
+  border: 1px solid var(--clx-border); border-radius: 14px; background: transparent;
+  color: inherit; font-family: inherit; cursor: pointer;
+}
+.clx-share-opt:hover:not([disabled]) { border-color: var(--clx-accent, #38bdf8); background: rgba(56, 189, 248, 0.08); }
+.clx-share-opt[disabled] { opacity: 0.55; cursor: not-allowed; }
+.clx-share-opt strong { font-size: 15px; }
+.clx-share-opt span { font-size: 11.5px; color: var(--clx-ink-muted); text-align: center; word-break: break-all; }
+.clx-share-note { font-size: 12px; color: var(--clx-ink-muted); line-height: 1.7; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.clx-share-note:empty { display: none; }
+
+.clx-fullpage-stamp {
+  position: absolute; bottom: 6mm; left: 8mm; direction: rtl; text-align: left;
+  font-size: 9px; font-weight: 600; line-height: 1.3; color: #334155;
 }
