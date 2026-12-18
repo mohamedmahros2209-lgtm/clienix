@@ -116,7 +116,7 @@
 
   function printContentBoxMm(paperSize = 'A4', orientation = 'portrait', margin = 'normal') {
     const dims = { A4: [210, 297], A5: [148, 210], Letter: [215.9, 279.4] }[paperSize] || [210, 297];
-    const m = margin === 'none' ? [4, 4, 15, 4] : (margin === 'narrow' ? [7, 7, 15, 7] : [11, 10, 15, 10]); // top,right,bottom,left
+    const m = margin === 'none' ? [3, 3, 8, 3] : (margin === 'narrow' ? [5, 5, 8.5, 5] : [6, 6, 9, 6]); // top,right,bottom,left
     let [w, h] = dims;
     if (orientation === 'landscape') [w, h] = [h, w];
     return { w: Math.floor(w - m[1] - m[3] - 1), h: Math.floor(h - m[0] - m[2] - 2) };
@@ -124,14 +124,14 @@
 
   function applyDynamicPrintPageStyle({ paperSize = 'A4', orientation = 'portrait', margin = 'normal', zeroMargin = false } = {}) {
     const mCss = zeroMargin ? '0' : margin === 'none'
-      ? '4mm 4mm 12mm 4mm'
-      : (margin === 'narrow' ? '7mm 7mm 13mm 7mm' : '11mm 10mm 14mm 10mm');
+      ? '3mm 3mm 8mm 3mm'
+      : (margin === 'narrow' ? '5mm 5mm 8.5mm 5mm' : '6mm 6mm 9mm 6mm');
     const st = document.getElementById('clx-print-dynamic-style');
     if (st) {
       const stampRule = (!zeroMargin && supportsPageMarginBoxes())
-        ? ` @bottom-left { content: "${cssString(formatPrintStampText(new Date()))}"; font: 600 9px "Segoe UI", Tahoma, sans-serif; color: #334155; direction: rtl; white-space: nowrap; text-align: left; vertical-align: top; padding: 2.5mm 0 0 4mm; }`
+        ? ` @bottom-left { content: "${cssString(formatPrintStampText(new Date()))}"; font: 600 9px "Segoe UI", Tahoma, sans-serif; color: #334155; direction: rtl; white-space: nowrap; text-align: left; vertical-align: top; padding: 1.2mm 0 0 2mm; }`
         : '';
-      st.textContent = `@media print { @page { size: ${paperSize} ${orientation}; margin: ${mCss};${stampRule} } }`;
+      st.textContent = `@media print { @page { size: ${paperSize} ${orientation}; margin: ${mCss}; background: #ffffff;${stampRule} } }`;
     }
   }
 
@@ -771,17 +771,21 @@
     const rows = sortClientsList((r && r.clients) || state.clients || [], state.sort, state.secondarySort);
     const sheet = document.getElementById('clx-pdf-export-sheet');
     applyDynamicPrintPageStyle(printOpts);
+    sheet.classList.remove('clx-fullpage-mode');
+    sheet.classList.toggle('has-fallback-stamp', !supportsPageMarginBoxes());
     sheet.innerHTML = buildClientsPrintableHtml(rows) + buildPrintFooterStampHtml();
 
     if (asPdf && window.chrome && window.chrome.webview) {
       const res = await callBackend('export_clients_pdf', {});
       sheet.innerHTML = '';
+      sheet.classList.remove('has-fallback-stamp');
       if (!res.cancelled) {
         showToast(res.ok ? 'تم تصدير ملف PDF بنجاح.' : (res.error || 'تعذر تصدير PDF.'));
       }
     } else {
       window.print();
       sheet.innerHTML = '';
+      sheet.classList.remove('has-fallback-stamp');
     }
   }
 
@@ -1099,7 +1103,7 @@
           <div style="display:flex;flex-direction:column;gap:8px;margin-top:auto;">
             ${canWebviewPrint
               ? `<button type="button" class="clx-btn clx-btn-primary" id="pp-print-btn">طباعة الآن</button>
-                 <button type="button" class="clx-btn clx-btn-secondary" id="pp-sys-print-btn">حوار الطباعة بالنظام</button>
+                 <button type="button" class="clx-btn clx-btn-secondary" id="pp-sys-print-btn">طباعة بالنظام</button>
                  <button type="button" class="clx-btn clx-btn-emerald" id="pp-pdf-btn">حفظ كملف PDF</button>`
               : ''}
             ${docId > 0 && printers.length && !canWebviewPrint ? `<button type="button" class="clx-btn clx-btn-primary" id="pp-direct-print-btn">طباعة مباشرة على الطابعة</button>` : ''}
@@ -1199,7 +1203,7 @@
         let [pw, ph] = dims;
         if (orientSel.value === 'landscape') [pw, ph] = [ph, pw];
         const mg = marginSel.value;
-        const m = mg === 'none' ? [4, 4, 10, 4] : (mg === 'narrow' ? [7, 7, 11, 7] : [11, 10, 14, 10]); // top,right,bottom,left (mm)
+        const m = mg === 'none' ? [3, 3, 8, 3] : (mg === 'narrow' ? [5, 5, 8.5, 5] : [6, 6, 9, 6]); // top,right,bottom,left (mm)
         const scale = Number(scaleSel.value || 1);
         const boxW = Math.max(20, pw - m[1] - m[3]);
         const boxH = Math.max(20, ph - m[0] - m[2] - 1.5); // slack so rounding never creates an extra page
@@ -1426,6 +1430,7 @@
         });
         const exportSheet = document.getElementById('clx-pdf-export-sheet');
         exportSheet.classList.toggle('clx-fullpage-mode', fullPage);
+        exportSheet.classList.toggle('has-fallback-stamp', !fullPage && !supportsPageMarginBoxes());
         exportSheet.innerHTML = `
           <div style="${(!fullPage && scale !== 1) ? `zoom:${scale};` : ''}">${innerHtml}</div>
           ${fullPage ? '' : buildPrintFooterStampHtml()}`;
@@ -1498,17 +1503,25 @@
             return;
           }
           sysPrintBtn.disabled = false;
+          const clearExportSheet = () => {
+            if (!exportSheet) return;
+            exportSheet.innerHTML = '';
+            exportSheet.classList.remove('has-fallback-stamp');
+          };
+          // Keep the print preview modal open behind the native print dialog
+          // (#modal-root is hidden via @media print), so cancelling or closing
+          // the system dialog returns straight to the same print preview.
           if (window.chrome && window.chrome.webview) {
             const res = await callBackend('open_system_print_ui', {});
             if (res && res.ok) {
-              const cleanup = () => { exportSheet.innerHTML = ''; };
-              window.addEventListener('afterprint', cleanup, { once: true });
-              window.setTimeout(cleanup, 15000);
-              closeModal();
+              window.addEventListener('afterprint', clearExportSheet, { once: true });
               return;
             }
           }
-          runWindowPrintWithCleanup(exportSheet);
+          window.addEventListener('afterprint', clearExportSheet, { once: true });
+          window.setTimeout(() => {
+            window.print();
+          }, 80);
         };
       }
 

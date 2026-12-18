@@ -81,9 +81,11 @@ html, body {
   background: #edf4fc;
 }
 
-[data-theme="dark"] html,
-[data-theme="dark"] body {
-  background: #061226;
+@media screen {
+  [data-theme="dark"] html,
+  [data-theme="dark"] body {
+    background: #061226;
+  }
 }
 
 button, input, select, textarea {
@@ -1419,14 +1421,22 @@ button, input, select, textarea {
 
 @media print {
   @page {
-    size: A4 landscape;
-    margin: 10mm 10mm 14mm 10mm;
+    margin: 5mm 5mm 8.5mm 5mm;
+    background: #ffffff;
   }
-  html, body {
+  html, body,
+  html[data-theme="dark"],
+  html[data-theme="dark"] body {
     background: #ffffff !important;
+    background-color: #ffffff !important;
     color: #0b2247 !important;
     height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
     overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
   #login-view, #app-shell, #modal-root, #toast-root, #clx-notif-drawer, #clx-live-notif-stack {
     display: none !important;
@@ -1436,8 +1446,12 @@ button, input, select, textarea {
     direction: rtl;
     font-family: "Segoe UI", "Tahoma", sans-serif;
     color: #0b2247;
-    background: #ffffff;
-    padding-bottom: 12mm;
+    background: #ffffff !important;
+    margin: 0;
+    padding: 0 1mm;
+  }
+  #clx-pdf-export-sheet.has-fallback-stamp {
+    padding-bottom: 6mm;
   }
   .clx-pdf-header {
     display: flex;
@@ -1465,17 +1479,16 @@ button, input, select, textarea {
   }
   .clx-print-footer-stamp {
     position: fixed;
-    bottom: 9mm;
-    left: 8mm;
-    line-height: 1.3;
+    bottom: 1.5mm;
+    left: 3mm;
+    line-height: 1.25;
     direction: rtl;
     text-align: left;
     font-size: 9px;
     font-weight: 600;
     color: #334155;
-    background: rgba(255, 255, 255, 0.92);
-    padding: 2px 6px;
-    border-radius: 4px;
+    background: transparent;
+    padding: 0;
     z-index: 9999;
   }
 }
@@ -1773,28 +1786,28 @@ button, input, select, textarea {
 }
 
 .clx-print-paper.margin-normal {
-  padding: 12mm 10mm 16mm;
+  padding: 6mm 6mm 9mm;
 }
 
 .clx-print-paper.margin-narrow {
-  padding: 6mm 6mm 14mm;
+  padding: 5mm 5mm 8.5mm;
 }
 
 .clx-print-paper.margin-none {
-  padding: 4mm 4mm 13mm;
+  padding: 3mm 3mm 8mm;
 }
 
 .clx-print-paper-stamp {
   position: absolute;
-  bottom: 4mm;
-  left: 8mm;
+  bottom: 2.5mm;
+  left: 5mm;
   direction: rtl;
   text-align: left;
   font-size: 9.5px;
   font-weight: 600;
   color: #334155;
   border-top: 1px dashed #cbd5e1;
-  padding-top: 3px;
+  padding-top: 2px;
 }
 
 .clx-print-pdf-frame {
@@ -2059,8 +2072,8 @@ html[data-theme="dark"] .clx-share-opt-ico.mail { color: #f87171; }
 .clx-share-note:empty { display: none; }
 
 .clx-fullpage-stamp {
-  position: absolute; bottom: 6mm; left: 8mm; direction: rtl; text-align: left;
-  font-size: 9px; font-weight: 600; line-height: 1.3; color: #334155;
+  position: absolute; bottom: 2.2mm; left: 4mm; direction: rtl; text-align: left;
+  font-size: 9px; font-weight: 600; line-height: 1.25; color: #334155;
 }
 
 /* ===== Live print preview sheets (PDF pages / images) ===== */

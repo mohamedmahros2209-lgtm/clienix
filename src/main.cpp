@@ -619,20 +619,20 @@ bool configure_wv2_print_settings(AppState& state,
     out_settings->put_MarginLeft(0.0);
     out_settings->put_MarginRight(0.0);
   } else if (margin_mode == "none") {
-    out_settings->put_MarginTop(0.15);
-    out_settings->put_MarginBottom(0.45);
-    out_settings->put_MarginLeft(0.15);
-    out_settings->put_MarginRight(0.15);
+    out_settings->put_MarginTop(0.12);
+    out_settings->put_MarginBottom(0.32);
+    out_settings->put_MarginLeft(0.12);
+    out_settings->put_MarginRight(0.12);
   } else if (margin_mode == "narrow") {
-    out_settings->put_MarginTop(0.25);
-    out_settings->put_MarginBottom(0.48);
-    out_settings->put_MarginLeft(0.25);
-    out_settings->put_MarginRight(0.25);
+    out_settings->put_MarginTop(0.20);
+    out_settings->put_MarginBottom(0.34);
+    out_settings->put_MarginLeft(0.20);
+    out_settings->put_MarginRight(0.20);
   } else {
-    out_settings->put_MarginTop(0.42);
-    out_settings->put_MarginBottom(0.54);
-    out_settings->put_MarginLeft(0.38);
-    out_settings->put_MarginRight(0.38);
+    out_settings->put_MarginTop(0.24);
+    out_settings->put_MarginBottom(0.35);
+    out_settings->put_MarginLeft(0.24);
+    out_settings->put_MarginRight(0.24);
   }
 
   if (!zero_margin && scale_factor >= 0.4 && scale_factor <= 2.0) {
