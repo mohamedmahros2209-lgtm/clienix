@@ -187,6 +187,7 @@ private:
     bool folders_ready = false;
   };
   std::unordered_map<std::string, ScopeCacheEntry> scope_cache_;
+  int64_t last_scope_sync_ver_ = 0;
   std::mutex scope_cache_mu_;
   struct Impl;
   std::unique_ptr<Impl> impl_;

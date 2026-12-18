@@ -1937,11 +1937,11 @@
               </label>${(() => {
                 if (cFiles.length < 2) return '';
                 const clientSelected = assignedIds.has(Number(c.id));
-                const hasExplicit = cFiles.some((f) => assignedFileIds.has(Number(f.id)));
+                const anySaved = cFiles.some((f) => assignedFileIds.has(Number(f.id)));
                 return `<div class="um-files-box" data-client="${c.id}">
-                  <span class="um-files-title">الملفات المصرّح بها فقط:</span>
+                  <span class="um-files-title">الملفات المصرّح بها فقط:${(clientSelected && !anySaved) ? ' <strong style="color:var(--clx-rose);font-size:11px;">(اختر ملفًا واحدًا على الأقل واحفظ)</strong>' : ''}</span>
                   ${cFiles.map((f) => {
-                    const isChecked = clientSelected && (!hasExplicit || assignedFileIds.has(Number(f.id)));
+                    const isChecked = clientSelected && assignedFileIds.has(Number(f.id));
                     return `<label class="um-file-opt"><input type="checkbox" class="um-file-chk" data-client="${c.id}" value="${f.id}" ${isChecked ? 'checked' : ''} /><span dir="ltr">${escapeHtml(f.file_number || '')}${f.file_sub ? '/' + escapeHtml(f.file_sub) : ''}</span><span>${Number(f.is_primary) === 1 ? '(رئيسي)' : '(فرعي)'}${f.label && f.label !== 'الملف الأساسي' ? ' ' + escapeHtml(f.label) : ''}</span></label>`;
                   }).join('')}
                 </div>`;
@@ -2099,8 +2099,17 @@
         };
         const res = await callBackend(isEdit ? 'update_user' : 'add_user', payload);
         if (res && res.ok) {
+          if (scope === 'selected' && Array.isArray(res.saved_file_ids)) {
+            const want = [...new Set(fileIds.map(Number))].sort((a, b) => a - b);
+            const got = [...new Set(res.saved_file_ids.map(Number))].sort((a, b) => a - b);
+            if (want.length !== got.length || want.some((v, i) => v !== got[i])) {
+              err.textContent = 'لم تتطابق صلاحيات الملفات المحفوظة في قاعدة البيانات مع اختيارك. أعد المحاولة.';
+              err.classList.remove('hidden');
+              return;
+            }
+          }
           closeModal();
-          showToast(isEdit ? 'تم حفظ تعديلات المستخدم.' : 'تمت إضافة المستخدم.');
+          showToast(isEdit ? 'تم حفظ تعديلات المستخدم وصلاحيات الملفات.' : 'تمت إضافة المستخدم.');
           void renderWorkspace();
         } else {
           err.textContent = (res && res.error) || 'تعذر حفظ بيانات المستخدم.';
@@ -3159,9 +3168,10 @@
     return d.replace(/\D/g, '');
   }
 
-  // Share a document, a single report, or multiple selected reports with the client.
-  // WhatsApp / Gmail cannot receive an attachment from another program, so the file itself is copied
-  // to the clipboard (like Explorer "Copy") and the chat / compose window is opened: Ctrl+V adds it.
+  // Share a document, a single report, or multiple selected reports.
+  // Step 1: choose destination ("العميل" or "مشاركة خارجية").
+  // Step 2: choose channel (WhatsApp or Gmail). In client mode, pre-fills client's contact info;
+  // in external mode, opens without recipient so the user selects the contact themselves.
   function openShareModal({ client, doc = null, report = null, def = null, reports = null, numbers = null, totalCount = null }) {
     const reportList = reports && reports.length ? reports : (report ? [report] : []);
     const multi = reportList.length > 1;
@@ -3176,24 +3186,99 @@
     const mailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail);
     const senderEmail = (state.user && state.user.email) ? String(state.user.email).trim() : '';
     const kindLabel = doc ? 'المستند' : (multi ? 'التقارير' : 'التقرير');
-    openModal(`مشاركة ${kindLabel} مع العميل`, `
+
+    const icoClient = '<svg viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
+    const icoExternal = '<svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg>';
+    const icoWa = '<svg viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>';
+    const icoMail = '<svg viewBox="0 0 24 24"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>';
+
+    openModal(`مشاركة ${kindLabel}`, `
       <div class="clx-share-box">
         <div class="clx-share-client"><strong>${escapeHtml(client.client_name)}</strong><span>${kindLabel}: ${escapeHtml(itemTitle)}</span>${multi ? '<span>هتتبعت كلها في ملف PDF واحد.</span>' : ''}</div>
-        <div class="clx-share-options">
-          <button type="button" class="clx-share-opt" id="share-wa-btn" ${waOk ? '' : 'disabled'}>
-            <strong>واتساب</strong>
-            <span dir="ltr">${waOk ? escapeHtml(`+${wa}`) : 'لا يوجد رقم واتساب مسجل لهذا العميل'}</span>
-          </button>
-          <button type="button" class="clx-share-opt" id="share-mail-btn" ${mailOk ? '' : 'disabled'}>
-            <strong>Gmail</strong>
-            <span dir="ltr">${mailOk ? escapeHtml(mail) : 'لا يوجد بريد إلكتروني مسجل لهذا العميل'}</span>
-          </button>
+
+        <div id="share-step-dest">
+          <div class="clx-share-options">
+            <button type="button" class="clx-share-opt" id="share-dest-client">
+              <span class="clx-share-opt-ico">${icoClient}</span>
+              <strong>العميل</strong>
+              <span>إرسال لبيانات اتصال العميل المسجلة</span>
+            </button>
+            <button type="button" class="clx-share-opt" id="share-dest-external">
+              <span class="clx-share-opt-ico">${icoExternal}</span>
+              <strong>مشاركة خارجية</strong>
+              <span>اختر جهة الاتصال بنفسك من واتساب أو Gmail</span>
+            </button>
+          </div>
         </div>
-        ${mailOk ? '<div class="clx-share-note"><button type="button" class="clx-btn clx-btn-secondary" id="share-mailto-btn">أو الفتح ببرنامج البريد الافتراضي</button></div>' : ''}
+
+        <div id="share-step-channel" class="hidden">
+          <div class="clx-share-head-row" style="margin-bottom:10px;">
+            <span class="clx-share-tag" id="share-mode-tag"></span>
+            <button type="button" class="clx-btn clx-btn-secondary clx-share-back-btn" id="share-back-btn">رجوع</button>
+          </div>
+          <div class="clx-share-options">
+            <button type="button" class="clx-share-opt" id="share-wa-btn">
+              <span class="clx-share-opt-ico wa">${icoWa}</span>
+              <strong>واتساب</strong>
+              <span id="share-wa-sub"></span>
+            </button>
+            <button type="button" class="clx-share-opt" id="share-mail-btn">
+              <span class="clx-share-opt-ico mail">${icoMail}</span>
+              <strong>Gmail</strong>
+              <span id="share-mail-sub"></span>
+            </button>
+          </div>
+          <div class="clx-share-note" id="share-mailto-wrap" style="margin-top:10px;">
+            <button type="button" class="clx-btn clx-btn-secondary" id="share-mailto-btn">أو الفتح ببرنامج البريد الافتراضي</button>
+          </div>
+        </div>
+
         <div class="clx-share-note" id="share-msg"></div>
       </div>`, () => {
+      const stepDest = document.getElementById('share-step-dest');
+      const stepChan = document.getElementById('share-step-channel');
+      const modeTag = document.getElementById('share-mode-tag');
+      const waBtn = document.getElementById('share-wa-btn');
+      const waSub = document.getElementById('share-wa-sub');
+      const mailBtn = document.getElementById('share-mail-btn');
+      const mailSub = document.getElementById('share-mail-sub');
+      const mailtoWrap = document.getElementById('share-mailto-wrap');
+      const mailtoBtn = document.getElementById('share-mailto-btn');
       const msgEl = document.getElementById('share-msg');
-      const allBtns = Array.from(document.querySelectorAll('.clx-share-opt, #share-mailto-btn'));
+      let shareMode = 'client';
+
+      const syncChannelButtons = () => {
+        const isExt = shareMode === 'external';
+        waBtn.disabled = !isExt && !waOk;
+        mailBtn.disabled = !isExt && !mailOk;
+        waSub.setAttribute('dir', (!isExt && waOk) ? 'ltr' : 'rtl');
+        mailSub.setAttribute('dir', (!isExt && mailOk) ? 'ltr' : 'rtl');
+        waSub.textContent = isExt
+          ? 'اختر جهة الاتصال من داخل واتساب'
+          : (waOk ? `+${wa}` : 'لا يوجد رقم واتساب مسجل لهذا العميل');
+        mailSub.textContent = isExt
+          ? 'أدخل المستلم داخل Gmail'
+          : (mailOk ? mail : 'لا يوجد بريد إلكتروني مسجل لهذا العميل');
+        mailtoWrap.classList.toggle('hidden', !isExt && !mailOk);
+        modeTag.textContent = isExt ? 'مشاركة خارجية (بدون مستلم محدد)' : 'إرسال إلى بيانات اتصال العميل';
+      };
+
+      const openChannelStep = (mode) => {
+        shareMode = mode;
+        msgEl.textContent = '';
+        syncChannelButtons();
+        stepDest.classList.add('hidden');
+        stepChan.classList.remove('hidden');
+      };
+
+      document.getElementById('share-dest-client').onclick = () => openChannelStep('client');
+      document.getElementById('share-dest-external').onclick = () => openChannelStep('external');
+      document.getElementById('share-back-btn').onclick = () => {
+        msgEl.textContent = '';
+        stepChan.classList.add('hidden');
+        stepDest.classList.remove('hidden');
+      };
+
       const prepareFile = async () => {
         if (doc) return callBackend('copy_document_to_clipboard', { doc_id: Number(doc.id) });
         const html = buildReportsPrintableHtml(client, def, reportList, numbers, totalCount);
@@ -3213,6 +3298,7 @@
         }
       };
       const run = async (buildUrl) => {
+        const allBtns = [waBtn, mailBtn, mailtoBtn];
         allBtns.forEach((b) => { b.disabled = true; });
         msgEl.textContent = 'جارٍ تجهيز الملف...';
         try {
@@ -3228,22 +3314,24 @@
           }
           msgEl.textContent = 'تم نسخ الملف. اضغط Ctrl+V داخل المحادثة أو الرسالة ليظهر الملف، ثم اضغط إرسال.';
         } finally {
-          allBtns.forEach((b) => { if (!(b.id === 'share-wa-btn' && !waOk) && !(b.id === 'share-mail-btn' && !mailOk)) b.disabled = false; });
+          syncChannelButtons();
         }
       };
-      const waBtn = document.getElementById('share-wa-btn');
-      if (waBtn && waOk) waBtn.onclick = () => run(() => `https://wa.me/${wa}`);
-      const mailBtn = document.getElementById('share-mail-btn');
-      if (mailBtn && mailOk) {
-        mailBtn.onclick = () => run(() => {
-          const acct = senderEmail ? `authuser=${encodeURIComponent(senderEmail)}&` : '';
-          return `https://mail.google.com/mail/?${acct}view=cm&fs=1&to=${encodeURIComponent(mail)}&su=${encodeURIComponent(itemTitle)}`;
-        });
-      }
-      const mailtoBtn = document.getElementById('share-mailto-btn');
-      if (mailtoBtn && mailOk) {
-        mailtoBtn.onclick = () => run(() => `mailto:${encodeURIComponent(mail).replace(/%40/g, '@')}?subject=${encodeURIComponent(itemTitle)}`);
-      }
+
+      waBtn.onclick = () => run(() => (
+        shareMode === 'external'
+          ? 'https://api.whatsapp.com/send'
+          : `https://wa.me/${wa}`
+      ));
+      mailBtn.onclick = () => run(() => {
+        const acct = senderEmail ? `authuser=${encodeURIComponent(senderEmail)}&` : '';
+        const toPart = shareMode === 'external' ? '' : `to=${encodeURIComponent(mail)}&`;
+        return `https://mail.google.com/mail/?${acct}view=cm&fs=1&${toPart}su=${encodeURIComponent(itemTitle)}`;
+      });
+      mailtoBtn.onclick = () => run(() => {
+        const toAddr = shareMode === 'external' ? '' : encodeURIComponent(mail).replace(/%40/g, '@');
+        return `mailto:${toAddr}?subject=${encodeURIComponent(itemTitle)}`;
+      });
     });
   }
 

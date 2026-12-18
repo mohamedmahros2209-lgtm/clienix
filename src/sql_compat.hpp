@@ -374,7 +374,9 @@ inline std::vector<std::string> post_migration_index_statements() {
     "CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents(is_deleted, deleted_ts)",
     "CREATE INDEX IF NOT EXISTS idx_documents_client_active ON documents(client_id, is_deleted)",
     "CREATE INDEX IF NOT EXISTS idx_clients_tax_number ON clients(tax_number)",
-    "CREATE INDEX IF NOT EXISTS idx_clients_file_number ON clients(file_number, file_sub)"
+    "CREATE INDEX IF NOT EXISTS idx_clients_file_number ON clients(file_number, file_sub)",
+    "CREATE INDEX IF NOT EXISTS idx_ucf_user ON user_client_files(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_ucf_file ON user_client_files(file_id)"
   };
 }
 

@@ -165,8 +165,8 @@ CREATE TABLE IF NOT EXISTS user_clients (
     PRIMARY KEY (user_id, client_id)
 );
 
--- 9-b. صلاحيات المستخدم على مستوى الملف (رئيسي/فرعي) داخل العميل الواحد
--- لو المستخدم ليس له أي صف هنا لعميل ما، يرى كل ملفات هذا العميل.
+-- 9-b. صلاحيات المستخدم الإلزامية على مستوى الملف (رئيسي/فرعي) داخل العميل الواحد
+-- لا يرى المستخدم المقيد إلا الملفات المسجّلة صراحةً له في هذا الجدول.
 CREATE TABLE IF NOT EXISTS user_client_files (
     user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     file_id INTEGER NOT NULL REFERENCES client_files (id) ON DELETE CASCADE,
@@ -237,10 +237,13 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_address INTEGER NOT NULL DEF
 ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_tax_office INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_portals INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_reports INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT '';
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS tax_office TEXT NOT NULL DEFAULT '';
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS legal_entity TEXT NOT NULL DEFAULT '';
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS whatsapp_number TEXT NOT NULL DEFAULT '';
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS contact_email TEXT NOT NULL DEFAULT '';
 ALTER TABLE clients ALTER COLUMN commercial_register SET DEFAULT '';
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS doc_date TEXT NOT NULL DEFAULT '';
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0;
@@ -249,6 +252,27 @@ ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_ts BIGINT NOT NULL DEFAUL
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE clients DROP CONSTRAINT IF EXISTS clients_file_number_file_sub_key;
 ALTER TABLE client_files DROP CONSTRAINT IF EXISTS client_files_file_number_file_sub_key;
+
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = to_regclass('user_client_files')
+          AND attname = 'client_id'
+          AND NOT attisdropped
+    ) THEN
+        UPDATE user_client_files ucf
+        SET client_id = cf.client_id
+        FROM client_files cf
+        WHERE cf.id = ucf.file_id
+          AND ucf.client_id IS NULL;
+        BEGIN
+            ALTER TABLE user_client_files ALTER COLUMN client_id DROP NOT NULL;
+        EXCEPTION WHEN OTHERS THEN
+            NULL;
+        END;
+    END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_clients_tax_number ON clients (tax_number);
 CREATE INDEX IF NOT EXISTS idx_clients_file_number ON clients (file_number, file_sub);
@@ -261,6 +285,8 @@ CREATE INDEX IF NOT EXISTS idx_client_files_cid ON client_files (client_id);
 CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders (client_id, done, due_date);
 CREATE INDEX IF NOT EXISTS idx_audit_username ON audit_log (username);
 CREATE INDEX IF NOT EXISTS idx_client_reports_cid ON client_reports (client_id, category);
+CREATE INDEX IF NOT EXISTS idx_ucf_user ON user_client_files (user_id);
+CREATE INDEX IF NOT EXISTS idx_ucf_file ON user_client_files (file_id);
 
 RESET ROLE;
 

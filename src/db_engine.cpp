@@ -758,6 +758,19 @@ bool DbEngine::ensure_schema(std::string& err_out) {
       "EXECUTE 'ALTER TABLE ' || r.tbl || ' DROP CONSTRAINT ' || quote_ident(r.conname); "
       "END LOOP; END $$;",
       {}, &pg_ignore);
+    // Support legacy PostgreSQL user_client_files tables created with a client_id column
+    exec_sql(
+      "DO $$ BEGIN "
+      "IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('user_client_files') "
+      "AND attname = 'client_id' AND NOT attisdropped) THEN "
+      "UPDATE user_client_files ucf SET client_id = cf.client_id "
+      "FROM client_files cf WHERE cf.id = ucf.file_id AND ucf.client_id IS NULL; "
+      "BEGIN "
+      "ALTER TABLE user_client_files ALTER COLUMN client_id DROP NOT NULL; "
+      "EXCEPTION WHEN OTHERS THEN NULL; "
+      "END; "
+      "END IF; END $$;",
+      {}, &pg_ignore);
   } else {
     std::string ignore_err;
     exec_sql("ALTER TABLE users ADD COLUMN can_view_phone INTEGER NOT NULL DEFAULT 1", {}, &ignore_err);
@@ -1261,10 +1274,18 @@ JsonValue DbEngine::verify_user(const std::string& username, const std::string& 
 JsonValue DbEngine::check_user_status(const std::string& username) {
   auto rows = query_rows("SELECT is_active FROM users WHERE username = ?", {DbParam::from_text(username)});
   auto max_aud = query_rows("SELECT COALESCE(MAX(id), 0) AS mid FROM audit_log");
+  int64_t sv = get_sync_version();
+  {
+    std::lock_guard<std::mutex> lk(scope_cache_mu_);
+    if (sv != last_scope_sync_ver_) {
+      scope_cache_.clear();
+      last_scope_sync_ver_ = sv;
+    }
+  }
   JsonValue res = make_ok();
   res["exists"] = !rows.empty();
   res["active"] = !rows.empty() && rows[0]["is_active"].as_int(1) != 0;
-  res["sync_version"] = get_sync_version();
+  res["sync_version"] = sv;
   res["latest_audit_id"] = max_aud.empty() ? static_cast<int64_t>(0) : max_aud[0]["mid"].as_int(0);
   return res;
 }
@@ -1400,16 +1421,16 @@ void mask_client_row(DbRow& r, const UserViewPerms& vp) {
 }
 } // namespace
 
-// ---- File-level restrictions -------------------------------------------------
-// A restricted user (client_scope = selected) may be limited to specific files
-// (main / sub) of a client. If the user has no rows in user_client_files for a
-// client, every file of that client stays visible (backward compatible).
+// ---- File-level restrictions (STRICT MANDATORY ALLOWLIST) --------------------
+// A restricted user (client_scope = selected) may ONLY see files explicitly
+// listed in user_client_files. Missing rows NEVER grant access to all files.
 void DbEngine::invalidate_scope_cache() {
   std::lock_guard<std::mutex> lk(scope_cache_mu_);
   scope_cache_.clear();
+  last_scope_sync_ver_ = 0;
 }
 
-static constexpr int kScopeCacheSeconds = 8;
+static constexpr int kScopeCacheSeconds = 2;
 
 std::set<int64_t> DbEngine::denied_file_ids(const std::string& actor_username) {
   {
@@ -1439,22 +1460,30 @@ std::set<int64_t> DbEngine::compute_denied_file_ids_uncached(const std::string& 
   if (urows[0]["role"].as_string() == "admin" || urows[0]["client_scope"].as_string() != "selected") return denied;
   int64_t uid = urows[0]["id"].as_int(0);
 
+  std::set<int64_t> allowed_cids;
+  for (const auto& uc : query_rows("SELECT client_id FROM user_clients WHERE user_id = ?", {DbParam::from_int(uid)})) {
+    allowed_cids.insert(uc.at("client_id").as_int(0));
+  }
+
+  std::set<int64_t> allowed_files;
   auto allowed_rows = query_rows(
     "SELECT ucf.file_id AS file_id, cf.client_id AS client_id FROM user_client_files ucf "
     "JOIN client_files cf ON cf.id = ucf.file_id WHERE ucf.user_id = ?",
     {DbParam::from_int(uid)});
-  if (allowed_rows.empty()) return denied;
-
-  std::set<int64_t> allowed_files;
-  std::set<int64_t> limited_clients;
   for (const auto& r : allowed_rows) {
-    allowed_files.insert(r.at("file_id").as_int(0));
-    limited_clients.insert(r.at("client_id").as_int(0));
+    int64_t cid = r.at("client_id").as_int(0);
+    if (allowed_cids.count(cid)) {
+      allowed_files.insert(r.at("file_id").as_int(0));
+    }
   }
+
   auto all_files = query_rows("SELECT id, client_id FROM client_files");
   for (const auto& f : all_files) {
     int64_t fid = f.at("id").as_int(0);
-    if (limited_clients.count(f.at("client_id").as_int(0)) && !allowed_files.count(fid)) denied.insert(fid);
+    int64_t cid = f.at("client_id").as_int(0);
+    if (allowed_cids.count(cid) && !allowed_files.count(fid)) {
+      denied.insert(fid);
+    }
   }
   return denied;
 }
@@ -1512,12 +1541,13 @@ bool DbEngine::is_client_file_restricted(int64_t client_id, const std::string& a
   auto urows = query_rows("SELECT id, role, client_scope FROM users WHERE username = ?", {DbParam::from_text(actor_username)});
   if (urows.empty()) return false;
   if (urows[0]["role"].as_string() == "admin" || urows[0]["client_scope"].as_string() != "selected") return false;
-  int64_t uid = urows[0]["id"].as_int(0);
-  auto rows = query_rows(
-    "SELECT 1 FROM user_client_files ucf JOIN client_files cf ON cf.id = ucf.file_id "
-    "WHERE ucf.user_id = ? AND cf.client_id = ? LIMIT 1",
-    {DbParam::from_int(uid), DbParam::from_int(client_id)});
-  return !rows.empty();
+  const std::set<int64_t> denied = denied_file_ids(actor_username);
+  if (denied.empty()) return false;
+  auto cf = query_rows("SELECT id FROM client_files WHERE client_id = ?", {DbParam::from_int(client_id)});
+  for (const auto& f : cf) {
+    if (denied.count(f.at("id").as_int(0))) return true;
+  }
+  return false;
 }
 
 bool DbEngine::can_actor_access_client(int64_t client_id, const std::string& actor_username) {
@@ -1638,12 +1668,11 @@ JsonValue DbEngine::list_clients(bool archived_only, const std::string& actor_us
     }
   }
   std::set<int64_t> file_limited_clients;
-  if (restricted) {
-    for (const auto& ucf : query_rows(
-           "SELECT DISTINCT cf.client_id AS cid FROM user_client_files ucf "
-           "JOIN client_files cf ON cf.id = ucf.file_id WHERE ucf.user_id = ?",
-           {DbParam::from_int(uid)})) {
-      file_limited_clients.insert(ucf.at("cid").as_int(0));
+  if (restricted && !denied_files.empty()) {
+    for (const auto& cf : query_rows("SELECT id, client_id FROM client_files")) {
+      if (denied_files.count(cf.at("id").as_int(0))) {
+        file_limited_clients.insert(cf.at("client_id").as_int(0));
+      }
     }
   }
 
@@ -3040,6 +3069,7 @@ JsonValue DbEngine::delete_reminder(int64_t reminder_id, const std::string& acto
 }
 
 JsonValue DbEngine::list_users() {
+  std::string q_err;
   auto rows = query_rows(
     "SELECT u.id, u.username, u.role, u.can_add, u.can_edit, u.can_delete, u.can_upload, u.client_scope, u.is_active, "
     "COALESCE(u.can_view_phone, 1) AS can_view_phone, "
@@ -3052,9 +3082,12 @@ JsonValue DbEngine::list_users() {
     "COALESCE(u.can_view_reports, 1) AS can_view_reports, "
     "COALESCE(u.email, '') AS email, u.avatar_b64, "
     "COALESCE(p.is_online, 0) AS is_online, COALESCE(p.last_seen_ts, 0) AS last_seen_ts, COALESCE(p.device_name, '') AS device_name "
-    "FROM users u LEFT JOIN user_presence p ON p.username = u.username ORDER BY u.id ASC");
-  auto uc_rows = query_rows("SELECT user_id, client_id FROM user_clients");
-  auto ucf_rows = query_rows("SELECT user_id, file_id FROM user_client_files");
+    "FROM users u LEFT JOIN user_presence p ON p.username = u.username ORDER BY u.id ASC", {}, &q_err);
+  if (!q_err.empty()) return make_error("تعذر قراءة قائمة المستخدمين: " + q_err);
+  auto uc_rows = query_rows("SELECT user_id, client_id FROM user_clients", {}, &q_err);
+  if (!q_err.empty()) return make_error("تعذر قراءة صلاحيات العملاء: " + q_err);
+  auto ucf_rows = query_rows("SELECT user_id, file_id FROM user_client_files", {}, &q_err);
+  if (!q_err.empty()) return make_error("تعذر قراءة صلاحيات الملفات: " + q_err);
   int64_t now_ts = epoch_seconds();
   JsonValue arr = JsonValue::array();
   for (auto& r : rows) {
@@ -3114,6 +3147,62 @@ JsonValue DbEngine::add_user(const JsonValue& payload, const std::string& actor_
     return make_error("صيغة البريد الإلكتروني غير صحيحة.");
   }
 
+  std::set<int64_t> allowed_cids;
+  std::set<int64_t> allowed_fids;
+  std::unordered_map<int64_t, int64_t> file_to_client;
+  bool ucf_has_client_id = false;
+  if (scope == "selected") {
+    for (const auto& cid : payload.get("allowed_client_ids").as_array()) {
+      int64_t cval = cid.as_int(0);
+      if (cval > 0) allowed_cids.insert(cval);
+    }
+    if (allowed_cids.empty()) return make_error("اختر عميلًا واحدًا على الأقل أو غيّر النطاق إلى جميع العملاء.");
+    std::string q_err;
+    auto all_cf = query_rows("SELECT id, client_id FROM client_files", {}, &q_err);
+    if (!q_err.empty()) return make_error("تعذر التحقق من ملفات العملاء: " + q_err);
+    std::set<int64_t> clients_with_files;
+    for (const auto& row : all_cf) {
+      int64_t fid = row.at("id").as_int(0);
+      int64_t cid = row.at("client_id").as_int(0);
+      file_to_client[fid] = cid;
+      clients_with_files.insert(cid);
+    }
+    std::set<int64_t> clients_covered;
+    for (const auto& fid_val : payload.get("allowed_file_ids").as_array()) {
+      int64_t fval = fid_val.as_int(0);
+      auto it = file_to_client.find(fval);
+      if (it != file_to_client.end() && allowed_cids.count(it->second)) {
+        allowed_fids.insert(fval);
+        clients_covered.insert(it->second);
+      }
+    }
+    for (int64_t cid : allowed_cids) {
+      if (clients_with_files.count(cid) && !clients_covered.count(cid)) {
+        return make_error("يجب تحديد ملف واحد على الأقل لكل عميل مختار.");
+      }
+    }
+    std::string c_err;
+    if (is_pg()) {
+      auto ucf_cols = query_rows(
+        "SELECT attname FROM pg_attribute WHERE attrelid = to_regclass('user_client_files') "
+        "AND attname = 'client_id' AND NOT attisdropped",
+        {}, &c_err);
+      ucf_has_client_id = c_err.empty() && !ucf_cols.empty();
+    } else {
+      auto ucf_cols = query_rows("PRAGMA table_info(user_client_files)", {}, &c_err);
+      if (c_err.empty()) {
+        for (const auto& cr : ucf_cols) {
+          if (cr.at("name").as_string() == "client_id") {
+            ucf_has_client_id = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  std::string tx_err;
+  bool in_tx = begin_tx();
   int64_t uid = insert_returning_id(
     "INSERT INTO users (username, password_hash, role, can_add, can_edit, can_delete, can_upload, client_scope, is_active, "
     "can_view_phone, can_view_national_id, can_view_tax_number, can_view_commercial_register, can_view_address, can_view_tax_office, can_view_portals, can_view_reports, avatar_b64, email) "
@@ -3124,32 +3213,59 @@ JsonValue DbEngine::add_user(const JsonValue& payload, const std::string& actor_
      DbParam::from_int(vp_phone ? 1 : 0), DbParam::from_int(vp_nid ? 1 : 0), DbParam::from_int(vp_tax ? 1 : 0),
      DbParam::from_int(vp_comm ? 1 : 0), DbParam::from_int(vp_addr ? 1 : 0), DbParam::from_int(vp_off ? 1 : 0),
      DbParam::from_int(vp_port ? 1 : 0), DbParam::from_int(vp_rep ? 1 : 0),
-     DbParam::from_text(payload.get("avatar_b64").as_string()), DbParam::from_text(user_email)});
+     DbParam::from_text(payload.get("avatar_b64").as_string()), DbParam::from_text(user_email)},
+    &tx_err);
+  if (uid <= 0) {
+    if (in_tx) rollback_tx();
+    return make_error(tx_err.empty() ? "تعذر إضافة المستخدم." : ("تعذر إضافة المستخدم: " + tx_err));
+  }
 
-  if (uid > 0 && scope == "selected") {
-    std::set<int64_t> allowed_cids;
-    for (const auto& cid : payload.get("allowed_client_ids").as_array()) {
-      int64_t cval = cid.as_int(0);
-      if (cval > 0) {
-        allowed_cids.insert(cval);
-        exec_sql("INSERT INTO user_clients (user_id, client_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                 {DbParam::from_int(uid), DbParam::from_int(cval)});
+  if (scope == "selected") {
+    for (int64_t cval : allowed_cids) {
+      if (!exec_sql("INSERT INTO user_clients (user_id, client_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                    {DbParam::from_int(uid), DbParam::from_int(cval)}, &tx_err)) {
+        if (in_tx) rollback_tx();
+        return make_error("تعذر حفظ صلاحيات العملاء: " + tx_err);
       }
     }
-
-    for (const auto& fid : payload.get("allowed_file_ids").as_array()) {
-      int64_t fval = fid.as_int(0);
-      if (fval <= 0) continue;
-      auto cf = query_rows("SELECT client_id FROM client_files WHERE id = ?", {DbParam::from_int(fval)});
-      if (!cf.empty() && allowed_cids.count(cf[0]["client_id"].as_int(0))) {
-        exec_sql("INSERT INTO user_client_files (user_id, file_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                 {DbParam::from_int(uid), DbParam::from_int(fval)});
+    for (int64_t fval : allowed_fids) {
+      if (ucf_has_client_id) {
+        auto it = file_to_client.find(fval);
+        int64_t cval = (it != file_to_client.end()) ? it->second : 0;
+        if (cval <= 0) {
+          if (in_tx) rollback_tx();
+          return make_error("تعذر تحديد العميل المرتبط بالملف رقم " + std::to_string(fval) + ".");
+        }
+        if (!exec_sql("INSERT INTO user_client_files (user_id, client_id, file_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                      {DbParam::from_int(uid), DbParam::from_int(cval), DbParam::from_int(fval)}, &tx_err)) {
+          if (in_tx) rollback_tx();
+          return make_error("تعذر حفظ صلاحيات الملفات: " + tx_err);
+        }
+      } else {
+        if (!exec_sql("INSERT INTO user_client_files (user_id, file_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                      {DbParam::from_int(uid), DbParam::from_int(fval)}, &tx_err)) {
+          if (in_tx) rollback_tx();
+          return make_error("تعذر حفظ صلاحيات الملفات: " + tx_err);
+        }
       }
     }
   }
+  if (in_tx) commit_tx();
+  invalidate_scope_cache();
+
+  JsonValue res = make_ok();
+  if (scope == "selected") {
+    std::string v_err;
+    JsonValue saved_f = JsonValue::array();
+    auto vrows = query_rows("SELECT file_id FROM user_client_files WHERE user_id = ? ORDER BY file_id ASC",
+                            {DbParam::from_int(uid)}, &v_err);
+    if (!v_err.empty()) return make_error("تعذر التحقق من حفظ صلاحيات الملفات: " + v_err);
+    for (const auto& r : vrows) saved_f.as_array_mut().push_back(r.at("file_id"));
+    res["saved_file_ids"] = saved_f;
+  }
   log_action(actor_username, "إضافة مستخدم", u + " (" + role_label_ar(role) + ")");
   bump_sync();
-  return make_ok();
+  return res;
 }
 
 JsonValue DbEngine::update_user(int64_t user_id, const JsonValue& payload, const std::string& actor_username) {
@@ -3172,62 +3288,173 @@ JsonValue DbEngine::update_user(int64_t user_id, const JsonValue& payload, const
   bool vp_rep = is_adm ? true : payload.get("can_view_reports").as_bool(true);
   std::string scope = is_adm ? "all" : (payload.get("client_scope").as_string() == "selected" ? "selected" : "all");
 
-  exec_sql(
-    "UPDATE users SET role=?, can_add=?, can_edit=?, can_delete=?, can_upload=?, client_scope=?, "
-    "can_view_phone=?, can_view_national_id=?, can_view_tax_number=?, can_view_commercial_register=?, "
-    "can_view_address=?, can_view_tax_office=?, can_view_portals=?, can_view_reports=? WHERE id=?",
-    {DbParam::from_text(role), DbParam::from_int(ca ? 1 : 0), DbParam::from_int(ce ? 1 : 0),
-     DbParam::from_int(cd ? 1 : 0), DbParam::from_int(cu ? 1 : 0), DbParam::from_text(scope),
-     DbParam::from_int(vp_phone ? 1 : 0), DbParam::from_int(vp_nid ? 1 : 0), DbParam::from_int(vp_tax ? 1 : 0),
-     DbParam::from_int(vp_comm ? 1 : 0), DbParam::from_int(vp_addr ? 1 : 0), DbParam::from_int(vp_off ? 1 : 0),
-     DbParam::from_int(vp_port ? 1 : 0), DbParam::from_int(vp_rep ? 1 : 0),
-     DbParam::from_int(user_id)});
-
-  if (scope == "selected" || payload.contains("allowed_client_ids")) {
-    exec_sql("DELETE FROM user_clients WHERE user_id = ?", {DbParam::from_int(user_id)});
-    exec_sql("DELETE FROM user_client_files WHERE user_id = ?", {DbParam::from_int(user_id)});
-    if (scope == "selected") {
-      std::set<int64_t> allowed_cids;
-      for (const auto& cid : payload.get("allowed_client_ids").as_array()) {
-        int64_t cval = cid.as_int(0);
-        if (cval > 0) {
-          allowed_cids.insert(cval);
-          exec_sql("INSERT INTO user_clients (user_id, client_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                   {DbParam::from_int(user_id), DbParam::from_int(cval)});
-        }
-      }
-      for (const auto& fid : payload.get("allowed_file_ids").as_array()) {
-        int64_t fval = fid.as_int(0);
-        if (fval <= 0) continue;
-        auto cf = query_rows("SELECT client_id FROM client_files WHERE id = ?", {DbParam::from_int(fval)});
-        if (!cf.empty() && allowed_cids.count(cf[0]["client_id"].as_int(0))) {
-          exec_sql("INSERT INTO user_client_files (user_id, file_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                   {DbParam::from_int(user_id), DbParam::from_int(fval)});
-        }
-      }
-    }
-  }
-
   std::string new_pw = payload.get("password").as_string();
-  if (!new_pw.empty()) {
-    if (new_pw.size() < 4) return make_error("كلمة المرور يجب أن تكون 4 حروف على الأقل.");
-    exec_sql("UPDATE users SET password_hash = ? WHERE id = ?",
-             {DbParam::from_text(crypto::hash_password(new_pw)), DbParam::from_int(user_id)});
+  if (!new_pw.empty() && new_pw.size() < 4) {
+    return make_error("كلمة المرور يجب أن تكون 4 حروف على الأقل.");
   }
-  if (payload.contains("email")) {
-    std::string em = trim_str(payload.get("email").as_string());
-    if (!em.empty() && (em.find('@') == std::string::npos || em.find('.', em.find('@')) == std::string::npos || em.find(' ') != std::string::npos)) {
-      return make_error("صيغة البريد الإلكتروني غير صحيحة.");
+  bool has_email = payload.contains("email");
+  std::string em = has_email ? trim_str(payload.get("email").as_string()) : "";
+  if (has_email && !em.empty() && (em.find('@') == std::string::npos || em.find('.', em.find('@')) == std::string::npos || em.find(' ') != std::string::npos)) {
+    return make_error("صيغة البريد الإلكتروني غير صحيحة.");
+  }
+
+  bool update_scope_lists = (scope == "selected" || payload.contains("allowed_client_ids") || payload.contains("allowed_file_ids") || scope == "all");
+  std::set<int64_t> allowed_cids;
+  std::set<int64_t> allowed_fids;
+  std::unordered_map<int64_t, int64_t> file_to_client;
+  bool ucf_has_client_id = false;
+  if (scope == "selected") {
+    for (const auto& cid : payload.get("allowed_client_ids").as_array()) {
+      int64_t cval = cid.as_int(0);
+      if (cval > 0) allowed_cids.insert(cval);
     }
-    exec_sql("UPDATE users SET email = ? WHERE id = ?", {DbParam::from_text(em), DbParam::from_int(user_id)});
+    if (allowed_cids.empty()) return make_error("اختر عميلًا واحدًا على الأقل أو غيّر النطاق إلى جميع العملاء.");
+    std::string q_err;
+    auto all_cf = query_rows("SELECT id, client_id FROM client_files", {}, &q_err);
+    if (!q_err.empty()) return make_error("تعذر التحقق من ملفات العملاء: " + q_err);
+    std::set<int64_t> clients_with_files;
+    for (const auto& row : all_cf) {
+      int64_t fid = row.at("id").as_int(0);
+      int64_t cid = row.at("client_id").as_int(0);
+      file_to_client[fid] = cid;
+      clients_with_files.insert(cid);
+    }
+    std::set<int64_t> clients_covered;
+    for (const auto& fid_val : payload.get("allowed_file_ids").as_array()) {
+      int64_t fval = fid_val.as_int(0);
+      auto it = file_to_client.find(fval);
+      if (it != file_to_client.end() && allowed_cids.count(it->second)) {
+        allowed_fids.insert(fval);
+        clients_covered.insert(it->second);
+      }
+    }
+    for (int64_t cid : allowed_cids) {
+      if (clients_with_files.count(cid) && !clients_covered.count(cid)) {
+        return make_error("يجب تحديد ملف واحد على الأقل لكل عميل مختار.");
+      }
+    }
+    std::string c_err;
+    if (is_pg()) {
+      auto ucf_cols = query_rows(
+        "SELECT attname FROM pg_attribute WHERE attrelid = to_regclass('user_client_files') "
+        "AND attname = 'client_id' AND NOT attisdropped",
+        {}, &c_err);
+      ucf_has_client_id = c_err.empty() && !ucf_cols.empty();
+    } else {
+      auto ucf_cols = query_rows("PRAGMA table_info(user_client_files)", {}, &c_err);
+      if (c_err.empty()) {
+        for (const auto& cr : ucf_cols) {
+          if (cr.at("name").as_string() == "client_id") {
+            ucf_has_client_id = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  std::string tx_err;
+  bool in_tx = begin_tx();
+  if (!exec_sql(
+        "UPDATE users SET role=?, can_add=?, can_edit=?, can_delete=?, can_upload=?, client_scope=?, "
+        "can_view_phone=?, can_view_national_id=?, can_view_tax_number=?, can_view_commercial_register=?, "
+        "can_view_address=?, can_view_tax_office=?, can_view_portals=?, can_view_reports=? WHERE id=?",
+        {DbParam::from_text(role), DbParam::from_int(ca ? 1 : 0), DbParam::from_int(ce ? 1 : 0),
+         DbParam::from_int(cd ? 1 : 0), DbParam::from_int(cu ? 1 : 0), DbParam::from_text(scope),
+         DbParam::from_int(vp_phone ? 1 : 0), DbParam::from_int(vp_nid ? 1 : 0), DbParam::from_int(vp_tax ? 1 : 0),
+         DbParam::from_int(vp_comm ? 1 : 0), DbParam::from_int(vp_addr ? 1 : 0), DbParam::from_int(vp_off ? 1 : 0),
+         DbParam::from_int(vp_port ? 1 : 0), DbParam::from_int(vp_rep ? 1 : 0),
+         DbParam::from_int(user_id)},
+        &tx_err)) {
+    if (in_tx) rollback_tx();
+    return make_error("تعذر تحديث بيانات المستخدم: " + tx_err);
+  }
+
+  if (update_scope_lists) {
+    if (!exec_sql("DELETE FROM user_clients WHERE user_id = ?", {DbParam::from_int(user_id)}, &tx_err)) {
+      if (in_tx) rollback_tx();
+      return make_error("تعذر تحديث صلاحيات العملاء: " + tx_err);
+    }
+    if (!exec_sql("DELETE FROM user_client_files WHERE user_id = ?", {DbParam::from_int(user_id)}, &tx_err)) {
+      if (in_tx) rollback_tx();
+      return make_error("تعذر تحديث صلاحيات الملفات: " + tx_err);
+    }
+    if (scope == "selected") {
+      for (int64_t cval : allowed_cids) {
+        if (!exec_sql("INSERT INTO user_clients (user_id, client_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                      {DbParam::from_int(user_id), DbParam::from_int(cval)}, &tx_err)) {
+          if (in_tx) rollback_tx();
+          return make_error("تعذر حفظ صلاحيات العملاء: " + tx_err);
+        }
+      }
+      for (int64_t fval : allowed_fids) {
+        if (ucf_has_client_id) {
+          auto it = file_to_client.find(fval);
+          int64_t cval = (it != file_to_client.end()) ? it->second : 0;
+          if (cval <= 0) {
+            if (in_tx) rollback_tx();
+            return make_error("تعذر تحديد العميل المرتبط بالملف رقم " + std::to_string(fval) + ".");
+          }
+          if (!exec_sql("INSERT INTO user_client_files (user_id, client_id, file_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                        {DbParam::from_int(user_id), DbParam::from_int(cval), DbParam::from_int(fval)}, &tx_err)) {
+            if (in_tx) rollback_tx();
+            return make_error("تعذر حفظ صلاحيات الملفات: " + tx_err);
+          }
+        } else {
+          if (!exec_sql("INSERT INTO user_client_files (user_id, file_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                        {DbParam::from_int(user_id), DbParam::from_int(fval)}, &tx_err)) {
+            if (in_tx) rollback_tx();
+            return make_error("تعذر حفظ صلاحيات الملفات: " + tx_err);
+          }
+        }
+      }
+    }
+  }
+
+  if (!new_pw.empty()) {
+    if (!exec_sql("UPDATE users SET password_hash = ? WHERE id = ?",
+                  {DbParam::from_text(crypto::hash_password(new_pw)), DbParam::from_int(user_id)}, &tx_err)) {
+      if (in_tx) rollback_tx();
+      return make_error("تعذر تحديث كلمة المرور: " + tx_err);
+    }
+  }
+  if (has_email) {
+    if (!exec_sql("UPDATE users SET email = ? WHERE id = ?", {DbParam::from_text(em), DbParam::from_int(user_id)}, &tx_err)) {
+      if (in_tx) rollback_tx();
+      return make_error("تعذر تحديث البريد الإلكتروني: " + tx_err);
+    }
   }
   if (payload.contains("avatar_b64")) {
-    exec_sql("UPDATE users SET avatar_b64 = ? WHERE id = ?",
-             {DbParam::from_text(payload.get("avatar_b64").as_string()), DbParam::from_int(user_id)});
+    if (!exec_sql("UPDATE users SET avatar_b64 = ? WHERE id = ?",
+                  {DbParam::from_text(payload.get("avatar_b64").as_string()), DbParam::from_int(user_id)}, &tx_err)) {
+      if (in_tx) rollback_tx();
+      return make_error("تعذر تحديث الصورة: " + tx_err);
+    }
+  }
+  if (in_tx) commit_tx();
+  invalidate_scope_cache();
+
+  JsonValue res = make_ok();
+  if (scope == "selected") {
+    std::string v_err;
+    JsonValue saved_f = JsonValue::array();
+    auto vrows = query_rows("SELECT file_id FROM user_client_files WHERE user_id = ? ORDER BY file_id ASC",
+                            {DbParam::from_int(user_id)}, &v_err);
+    if (!v_err.empty()) return make_error("تعذر التحقق من حفظ صلاحيات الملفات: " + v_err);
+    std::set<int64_t> saved_set;
+    for (const auto& r : vrows) {
+      int64_t fid = r.at("file_id").as_int(0);
+      saved_set.insert(fid);
+      saved_f.as_array_mut().push_back(r.at("file_id"));
+    }
+    if (saved_set != allowed_fids) {
+      return make_error("لم يتم حفظ صلاحيات الملفات كما هي محددة في قاعدة البيانات. أعد المحاولة وتأكد من صلاحيات حساب PostgreSQL.");
+    }
+    res["saved_file_ids"] = saved_f;
   }
   log_action(actor_username, "تحديث بيانات مستخدم", "ID=" + std::to_string(user_id));
   bump_sync();
-  return make_ok();
+  return res;
 }
 
 JsonValue DbEngine::set_user_active(int64_t user_id, bool active, const std::string& actor_username) {
